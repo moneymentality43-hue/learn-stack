@@ -1,0 +1,19 @@
+{
+  "runId": "2026-12-12_23-40-42",
+  "timestamp": "2026-12-12T18:10:44.794Z",
+  "summary": "Bump Dexie ScrollLearnDB schema to version(3) in lib/db.ts to index userId on conceptNodes and episodes (fixing SchemaError: KeyPath userId on object store conceptNodes is not indexed), and add a regression test in tests/foundation.test.ts verifying userId indexed queries across paths, conceptNodes, and episodes.",
+  "entries": [
+    {
+      "path": "lib/db.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/db.ts"
+    },
+    {
+      "path": "tests/foundation.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/foundation.test.ts"
+    }
+  ]
+}

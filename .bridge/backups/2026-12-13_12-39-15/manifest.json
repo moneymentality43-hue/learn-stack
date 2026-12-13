@@ -1,0 +1,31 @@
+{
+  "runId": "2026-12-13_12-39-15",
+  "timestamp": "2026-12-13T07:09:16.957Z",
+  "summary": "Reverse horizontal swipe direction in lib/card-deck-engine.ts and components/GkSlideCard.tsx so swiping left advances forward and swiping right opens GK Points from the left; upgrade components/PlanStudio.tsx with mobile-first Index | DAG views, status filters (Ready to Read, Needs Prompt, Done, Locked), per-episode action menus, and Mark Unread (preserving episode content); update tests/card-deck.test.ts.",
+  "entries": [
+    {
+      "path": "lib/card-deck-engine.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/card-deck-engine.ts"
+    },
+    {
+      "path": "components/GkSlideCard.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/GkSlideCard.tsx"
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/PlanStudio.tsx"
+    },
+    {
+      "path": "tests/card-deck.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/card-deck.test.ts"
+    }
+  ]
+}

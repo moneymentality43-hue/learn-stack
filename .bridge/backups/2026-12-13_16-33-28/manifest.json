@@ -1,0 +1,49 @@
+{
+  "runId": "2026-12-13_16-33-28",
+  "timestamp": "2026-12-13T11:03:30.545Z",
+  "summary": "1. Fix skip-rank edge/node overlap and arrowhead label collisions in lib/visual-layout.ts and components/visuals/ArchitectureFlowPlayer.tsx by routing SVG paths through Dagre's multi-rank waypoints (g.edge().points), increasing ranksep/nodesep breathing room, and rendering pill-backed edge labels.\n2. Recalibrate Stage 1 Blueprint, Stage 2 Episode Batch, Liked Taste, and Stage 3 Critique prompts (lib/llm-pipeline.ts, lib/likes-engine.ts, components/Stage3QuestionCard.tsx) from PhD/Applied-Scientist academic mode to Senior Engineer & Technical Hiring Manager intuition-first practical mastery.\n3. Add skip-rank non-overlapping routing regression test in tests/visual-players-and-math.test.ts.",
+  "entries": [
+    {
+      "path": "lib/visual-layout.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/visual-layout.ts"
+    },
+    {
+      "path": "components/visuals/ArchitectureFlowPlayer.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/visuals/ArchitectureFlowPlayer.tsx"
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "lib/likes-engine.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/likes-engine.ts"
+    },
+    {
+      "path": "components/Stage3QuestionCard.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/Stage3QuestionCard.tsx"
+    },
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-dsl-and-parser.test.ts"
+    },
+    {
+      "path": "tests/visual-players-and-math.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-players-and-math.test.ts"
+    }
+  ]
+}

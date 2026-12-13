@@ -1,0 +1,19 @@
+{
+  "runId": "2026-12-13_12-01-27",
+  "timestamp": "2026-12-13T06:31:29.210Z",
+  "summary": "Automatically append pgbouncer=true and statement_cache_size=0 to Supabase pooler URLs in lib/prisma.ts to prevent PostgresError 26000 (\"prepared statement does not exist\") during parallel /api/sync queries, and add a unit test in tests/foundation.test.ts.",
+  "entries": [
+    {
+      "path": "lib/prisma.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/prisma.ts"
+    },
+    {
+      "path": "tests/foundation.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/foundation.test.ts"
+    }
+  ]
+}

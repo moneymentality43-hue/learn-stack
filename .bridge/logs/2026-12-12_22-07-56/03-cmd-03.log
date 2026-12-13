@@ -1,0 +1,8 @@
+Command   : npx tsc --noEmit
+CWD       : .
+Reason    : TEST-2: Verify strict TypeScript compilation across app, lib, and tests
+Status    : executed
+Exit Code : 0
+Timed Out : false
+Duration  : 2070 ms
+------------------------------------------------------------

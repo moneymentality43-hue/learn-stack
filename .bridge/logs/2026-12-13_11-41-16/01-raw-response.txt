@@ -1,0 +1,3743 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Mark verified Plan 07 complete ([x]) and implement Milestone 8 (Plan 08):
+1. Add tactile spring animations (emeraldStampPop, cardDealIn) in app/globals.css.
+2. Add pure 60fps axis-locked swipe physics, 85% Stage 2 scroll gate, sequential 0-4 Stage 3 answer locks, and Zero-Chrome pull-to-reveal reducer in lib/card-deck-engine.ts.
+3. Upgrade lib/reader-engine.ts so Home resumes directly at pending Stage 3 questions (including nodes read in Feed).
+4. Create EmeraldCheckStamp (Slack-style circular green tick), GkSlideCard (left-swipe prerequisite card), Stage3QuestionCard (Type 1 A/B misconception instant reveal + Type 2 scrollable complex application answer recorder), and CardDeckReader (Zero-Chrome 3-stage deck with initialRestoreDoneRef scroll-jump fix).
+5. Wire CardDeckReader into HomeHub.tsx and chrome visibility control into AppShell.tsx, and add comprehensive Vitest suite in tests/card-deck.test.ts.
+</summary>
+
+<file path="plans/07-schema-expert-prompts-and-sync.md" action="update">
+# Plan 07: Schema v4 Upgrade, Applied-Science/Expert Prompts, Dynamic 0–4 Question Parser & Sync
+
+## Goal
+**Execution Order: Milestone 7 of 9 (Execute FIRST in V2 — Depends On: Plans 01–06).**
+Upgrade PostgreSQL (`prisma/schema.prisma`) and Dexie `IndexedDB` (`lib/db.ts` `version(4)`) to store 3-stage card state, dynamic `0–4` Stage 3 questions, recorded application answers, and timestamped block likes; fix the live Dexie `userId` index error; overhaul Stage 1 & Stage 2 prompts to a neutral **Principal Engineer & Applied Scientist** persona; and extend `/api/sync`.
+
+## Use Cases
+- [x] UC-1: Prisma schema (`npx prisma db push`) and Dexie `version(4)` add `currentStage`, `currentQuestionIndex`, `Episode.questions`, `QuestionResponse`, and `LikedItem`, with `userId` indexed across all Dexie stores.
+- [x] UC-2: `buildStage1BlueprintPrompt` and `buildStage2BatchPrompt` enforce neutral, concept-first titles, applied science/engineering curiosity questions, and dynamic `0–4` Stage 3 question instructions (zero light-novel/fictional story language).
+- [x] UC-3: `parseStage2Episodes` parses `0..4` mixed `ab_misconception` (with per-option misconception rationales) and `complex_application` blocks, while preserving backward compatibility with legacy `---CHECK---`.
+- [x] UC-4: `/api/sync` pushes and pulls `currentStage`, `currentQuestionIndex`, `questions`, `questionResponses`, and `likedItems` with strict `userId` isolation and monotonic stage merging.
+
+## Edge Cases
+- [x] EC-1: Querying `db.conceptNodes.where("userId")`, `db.likedItems.where("[userId+likedAt]")`, and `db.questionResponses.where("nodeId")` executes with zero `SchemaError` exceptions.
+- [x] EC-2: Stage 2 output with `0` question blocks parses validly (`questions: []`); Stage 2 output with `>4` question blocks slices cleanly to `4`.
+- [x] EC-3: Syncing a stale `currentStage: "hook"` payload over a node already at `currentStage: "questions"` preserves `"questions"` unless `resetStatus: true` (`Clear & Re-Paste`).
+
+## Verification Tests (Required Before Checking Off)
+- [x] TEST-1: `npm test` passes unit tests for Dexie `v4` indexes, neutral expert prompt assertions, `0..4` `ab_misconception` + `complex_application` delimiter parsing, monotonic `currentStage` merging, and `/api/sync` `QuestionResponse` + `LikedItem` isolation.
+- [x] TEST-2: `npx prisma db push`, `npx tsc --noEmit`, `npm run lint`, and `npm run build` pass with zero errors.
+
+## Status
+- Verified Live: [x]
+</file>
+
+<file path="app/globals.css" action="update">
+@import "tailwindcss";
+
+:root,
+[data-theme="parchment"] {
+  --bg-canvas: #F6F1E7;
+  --bg-card: #EFE8D8;
+  --text-body: #1F2124;
+  --text-muted: #6E6A61;
+  --accent-curiosity: #D95D39;
+  --accent-mastery: #2E7D5B;
+  --accent-like: #F59E0B;
+  --border-subtle: #DFD6C3;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="parchment"]) {
+    --bg-canvas: #12141A;
+    --bg-card: #1A1D26;
+    --text-body: #DED9CE;
+    --text-muted: #8A93A2;
+    --accent-curiosity: #F59E0B;
+    --accent-mastery: #10B981;
+    --accent-like: #F59E0B;
+    --border-subtle: #272B38;
+  }
+}
+
+[data-theme="midnight"] {
+  --bg-canvas: #12141A;
+  --bg-card: #1A1D26;
+  --text-body: #DED9CE;
+  --text-muted: #8A93A2;
+  --accent-curiosity: #F59E0B;
+  --accent-mastery: #10B981;
+  --accent-like: #F59E0B;
+  --border-subtle: #272B38;
+}
+
+/* Hide scrollbars globally while preserving smooth native touch/wheel scrolling */
+html,
+body,
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-body);
+  min-height: 100dvh;
+  overscroll-behavior-y: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Evidence-Based Deep-Dive Typography */
+.story-reader {
+  font-size: clamp(18.5px, 2.2vw, 20px);
+  line-height: 1.5;
+  max-width: 52ch;
+  letter-spacing: 0.015em;
+  margin-inline: auto;
+  padding-inline: 20px;
+}
+
+.story-reader p {
+  margin-bottom: 1.15em;
+}
+
+.story-reader h3 {
+  font-family: var(--font-heading), sans-serif;
+  font-weight: 800;
+  font-size: 1.22rem;
+  line-height: 1.3;
+  margin-top: 2.2em;
+  margin-bottom: 0.6em;
+  padding-left: 0.65rem;
+  border-left: 3px solid var(--accent-curiosity);
+}
+
+/* Tactile Card Deck & Stamp Micro-Animations */
+.card-touch-surface {
+  touch-action: manipulation;
+}
+
+@keyframes emeraldStampPop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.14);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes cardDealIn {
+  0% {
+    transform: translate3d(22px, 0, 0);
+    opacity: 0.25;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.animate-emerald-stamp {
+  animation: emeraldStampPop 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-card-deal {
+  animation: cardDealIn 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+</file>
+
+<file path="lib/card-deck-engine.ts" action="create">
+import type { CardStage } from "@/lib/db";
+
+export type GestureAxis = "undecided" | "vertical" | "horizontal";
+
+export type HorizontalSwipeCommit =
+  | "advance"
+  | "open_gk"
+  | "blocked_right"
+  | "none";
+
+/**
+ * EC-1: 12px vertical axis-lock so diagonal thumb drift during vertical scrolling
+ * on Stage 2 or long Type 2 Question Cards never triggers accidental card swipes.
+ */
+export function classifyGestureAxis(params: {
+  dx: number;
+  dy: number;
+  currentAxis: GestureAxis;
+}): GestureAxis {
+  const { dx, dy, currentAxis } = params;
+  if (currentAxis !== "undecided") {
+    return currentAxis;
+  }
+
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+
+  if (absY >= 12 && absY >= absX) {
+    return "vertical";
+  }
+
+  if (absX >= 20 && absX > absY * 1.8) {
+    return "horizontal";
+  }
+
+  return "undecided";
+}
+
+/**
+ * Evaluates whether a completed horizontal drag should advance forward (Swipe Right ->),
+ * open GK Prerequisite Points (Swipe Left <-), or bounce back.
+ */
+export function evaluateHorizontalSwipeCommit(params: {
+  dx: number;
+  elapsedMs: number;
+  canSwipeRight: boolean;
+  canSwipeLeftForGk: boolean;
+}): HorizontalSwipeCommit {
+  const { dx, elapsedMs, canSwipeRight, canSwipeLeftForGk } = params;
+  const velocity = elapsedMs > 0 ? Math.abs(dx) / elapsedMs : 0;
+
+  if (dx >= 80 || (dx >= 45 && velocity >= 0.45)) {
+    return canSwipeRight ? "advance" : "blocked_right";
+  }
+
+  if (dx <= -80 || (dx <= -45 && velocity >= 0.45)) {
+    return canSwipeLeftForGk ? "open_gk" : "none";
+  }
+
+  return "none";
+}
+
+/**
+ * UC-3 & UC-4: Strict gate validator for advancing forward out of each card stage.
+ * - Stage 1 ("hook"): Always swipeable right once understood.
+ * - Stage 2 ("content"): Locked until >=85% scroll depth (or non-scrollable card).
+ * - Stage 3 ("questions"): Locked until current question is answered/recorded.
+ */
+export function canAdvanceFromCardStage(params: {
+  stage: CardStage;
+  scrollRatio: number;
+  maxScrollY: number;
+  isCurrentQuestionAnswered: boolean;
+}): { allowed: boolean; reason: string | null } {
+  const { stage, scrollRatio, maxScrollY, isCurrentQuestionAnswered } = params;
+
+  if (stage === "hook") {
+    return { allowed: true, reason: null };
+  }
+
+  if (stage === "content") {
+    if (maxScrollY <= 8 || scrollRatio >= 0.85) {
+      return { allowed: true, reason: null };
+    }
+    return {
+      allowed: false,
+      reason: "Scroll to the bottom of the concept to unlock Swipe Right →",
+    };
+  }
+
+  if (!isCurrentQuestionAnswered) {
+    return {
+      allowed: false,
+      reason: "Complete this question first to unlock Swipe Right →",
+    };
+  }
+
+  return { allowed: true, reason: null };
+}
+
+/**
+ * Computes the next sequential stage transition when the user swipes right.
+ * Handles dynamic 0..4 questions cleanly (EC-2: 0 questions completes immediately at Stage 2).
+ */
+export function computeNextStageTransition(params: {
+  currentStage: CardStage;
+  currentQuestionIndex: number;
+  totalQuestions: number;
+  skipQuestionsStage?: boolean;
+}): {
+  nextStage: CardStage;
+  nextQuestionIndex: number;
+  completesNode: boolean;
+  queuesQuestionsForHome: boolean;
+} {
+  const {
+    currentStage,
+    currentQuestionIndex,
+    totalQuestions,
+    skipQuestionsStage = false,
+  } = params;
+
+  if (currentStage === "hook") {
+    return {
+      nextStage: "content",
+      nextQuestionIndex: 0,
+      completesNode: false,
+      queuesQuestionsForHome: false,
+    };
+  }
+
+  if (currentStage === "content") {
+    if (totalQuestions <= 0) {
+      return {
+        nextStage: "content",
+        nextQuestionIndex: 0,
+        completesNode: true,
+        queuesQuestionsForHome: false,
+      };
+    }
+
+    if (skipQuestionsStage) {
+      return {
+        nextStage: "questions",
+        nextQuestionIndex: 0,
+        completesNode: false,
+        queuesQuestionsForHome: true,
+      };
+    }
+
+    return {
+      nextStage: "questions",
+      nextQuestionIndex: 0,
+      completesNode: false,
+      queuesQuestionsForHome: false,
+    };
+  }
+
+  if (currentQuestionIndex + 1 < totalQuestions) {
+    return {
+      nextStage: "questions",
+      nextQuestionIndex: currentQuestionIndex + 1,
+      completesNode: false,
+      queuesQuestionsForHome: false,
+    };
+  }
+
+  return {
+    nextStage: "questions",
+    nextQuestionIndex: currentQuestionIndex,
+    completesNode: true,
+    queuesQuestionsForHome: false,
+  };
+}
+
+/**
+ * UC-2: Zero-Chrome pull-down / wheel-up reveal reducer for single-screen cards
+ * (or at scrollTop === 0 on scrollable cards).
+ */
+export function evaluatePullToRevealChrome(params: {
+  scrollTop: number;
+  pullDeltaY?: number;
+  wheelDeltaY?: number;
+  currentlyVisible: boolean;
+}): boolean {
+  const { scrollTop, pullDeltaY = 0, wheelDeltaY = 0, currentlyVisible } =
+    params;
+
+  if (scrollTop <= 2) {
+    if (pullDeltaY >= 40 || wheelDeltaY <= -18) {
+      return true;
+    }
+    if (pullDeltaY <= -25 || wheelDeltaY >= 18) {
+      return false;
+    }
+  }
+
+  return currentlyVisible;
+}
+</file>
+
+<file path="lib/reader-engine.ts" action="update">
+import type { LocalConceptNode, LocalPath } from "@/lib/db";
+import { getNodeStage } from "@/lib/db";
+import { computeDownstreamCounts } from "@/lib/llm-pipeline";
+
+export type StoryBlock =
+  | { type: "heading"; text: string }
+  | { type: "paragraph"; text: string; paragraphIndex: number };
+
+export interface NextLessonSelection {
+  primary: LocalConceptNode | null;
+  unlockedReadySiblings: LocalConceptNode[];
+  unlockedNeedsContentCount: number;
+}
+
+/**
+ * UC-1: Picks the exact next module to open when clicking a Path on Home.
+ * Priority:
+ * 1. Explicit `preferredNodeId` if currently unlocked/in_progress & hasContent
+ * 2. Nodes sitting at `currentStage === "questions"` (e.g., Stage 1 & 2 already read in Feed!)
+ * 3. Other `in_progress` nodes (most recently updated first)
+ * 4. `unlocked` node with `hasContent === true` that unlocks the MOST downstream child nodes
+ * 5. Deterministic tie-break by `nodeKey`
+ */
+export function pickNextLessonForPath(
+  nodes: LocalConceptNode[],
+  preferredNodeId?: string | null
+): NextLessonSelection {
+  const downstream = computeDownstreamCounts(nodes);
+
+  const unlockedAll = nodes.filter(
+    (n) => n.status === "unlocked" || n.status === "in_progress"
+  );
+  const unlockedNeedsContentCount = unlockedAll.filter(
+    (n) => !n.hasContent
+  ).length;
+
+  const unlockedReadySiblings = unlockedAll
+    .filter((n) => n.hasContent)
+    .sort((a, b) => {
+      const aPendingQ = getNodeStage(a) === "questions" ? 1 : 0;
+      const bPendingQ = getNodeStage(b) === "questions" ? 1 : 0;
+      if (aPendingQ !== bPendingQ) return bPendingQ - aPendingQ;
+
+      const aInProg = a.status === "in_progress" ? 1 : 0;
+      const bInProg = b.status === "in_progress" ? 1 : 0;
+      if (aInProg !== bInProg) return bInProg - aInProg;
+
+      if (aInProg && bInProg && a.updatedAt !== b.updatedAt) {
+        return b.updatedAt.localeCompare(a.updatedAt);
+      }
+
+      const downDiff =
+        (downstream.get(b.nodeKey) ?? 0) - (downstream.get(a.nodeKey) ?? 0);
+      if (downDiff !== 0) return downDiff;
+
+      return a.nodeKey.localeCompare(b.nodeKey);
+    });
+
+  const explicit = preferredNodeId
+    ? unlockedReadySiblings.find((n) => n.id === preferredNodeId)
+    : undefined;
+
+  return {
+    primary: explicit ?? unlockedReadySiblings.at(0) ?? null,
+    unlockedReadySiblings,
+    unlockedNeedsContentCount,
+  };
+}
+
+/**
+ * Finds the best "Resume Last Read / Practice" candidate across all unpaused Active Paths.
+ */
+export function findResumeCandidate(
+  paths: LocalPath[],
+  nodes: LocalConceptNode[]
+): { path: LocalPath; node: LocalConceptNode; stageLabel: string } | null {
+  const activePathMap = new Map(
+    paths.filter((p) => !p.isPaused).map((p) => [p.id, p])
+  );
+
+  const candidates = nodes
+    .filter((n) => {
+      if (!activePathMap.has(n.pathId) || !n.hasContent) return false;
+      const stage = getNodeStage(n);
+      return (
+        n.status === "in_progress" ||
+        stage === "questions" ||
+        stage === "content" ||
+        (n.status === "unlocked" && n.lastParagraphIndex > 0)
+      );
+    })
+    .sort((a, b) => {
+      const aQ = getNodeStage(a) === "questions" ? 1 : 0;
+      const bQ = getNodeStage(b) === "questions" ? 1 : 0;
+      if (aQ !== bQ) return bQ - aQ;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+
+  const topNode = candidates.at(0);
+  if (!topNode) return null;
+  const parentPath = activePathMap.get(topNode.pathId);
+  if (!parentPath) return null;
+
+  const stage = getNodeStage(topNode);
+  const stageLabel =
+    stage === "questions"
+      ? `Pending Practice · Q${(topNode.currentQuestionIndex ?? 0) + 1}`
+      : stage === "content"
+        ? `Concept · Paragraph ${topNode.lastParagraphIndex + 1}`
+        : "Curiosity Question";
+
+  return { path: parentPath, node: topNode, stageLabel };
+}
+
+export function sanitizeAntiBionicBold(markdown: string): string {
+  return markdown
+    .replace(/\*\*([A-Za-z]+)\*\*([A-Za-z]+)/g, "$1$2")
+    .replace(/([A-Za-z]+)\*\*([A-Za-z]+)\*\*/g, "$1$2");
+}
+
+export function parseStoryBlocks(bodyMarkdown: string): StoryBlock[] {
+  const sanitized = sanitizeAntiBionicBold(bodyMarkdown).trim();
+  if (!sanitized) return [];
+
+  const rawBlocks = sanitized.split(/\n\s*\n/);
+  const result: StoryBlock[] = [];
+  let paragraphCounter = 0;
+
+  for (const rawBlock of rawBlocks) {
+    const lines = rawBlock
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    if (lines.length === 0) continue;
+
+    let paragraphBuffer: string[] = [];
+    const flushBuffer = () => {
+      if (paragraphBuffer.length > 0) {
+        result.push({
+          type: "paragraph",
+          text: paragraphBuffer.join(" "),
+          paragraphIndex: paragraphCounter++,
+        });
+        paragraphBuffer = [];
+      }
+    };
+
+    for (const line of lines) {
+      const headingMatch = line.match(/^#{2,4}\s+(.+)$/);
+      if (headingMatch) {
+        flushBuffer();
+        const [, headingText] = headingMatch;
+        if (headingText) {
+          result.push({ type: "heading", text: headingText.trim() });
+        }
+      } else {
+        paragraphBuffer.push(line);
+      }
+    }
+
+    flushBuffer();
+  }
+
+  return result;
+}
+
+export function evaluateImplicitScrollCompletion(params: {
+  enableClosingQA: boolean;
+  scrollProgressRatio: number;
+  dwellSeconds: number;
+  alreadyCompleted: boolean;
+  minDwellSeconds?: number;
+  minScrollRatio?: number;
+}): {
+  shouldAutoComplete: boolean;
+  showManualFastSkimPrompt: boolean;
+} {
+  const {
+    enableClosingQA,
+    scrollProgressRatio,
+    dwellSeconds,
+    alreadyCompleted,
+    minDwellSeconds = 45,
+    minScrollRatio = 0.9,
+  } = params;
+
+  if (alreadyCompleted || enableClosingQA) {
+    return { shouldAutoComplete: false, showManualFastSkimPrompt: false };
+  }
+
+  if (scrollProgressRatio >= minScrollRatio) {
+    if (dwellSeconds >= minDwellSeconds) {
+      return { shouldAutoComplete: true, showManualFastSkimPrompt: false };
+    }
+    return { shouldAutoComplete: false, showManualFastSkimPrompt: true };
+  }
+
+  return { shouldAutoComplete: false, showManualFastSkimPrompt: false };
+}
+
+export function computeThreeSegmentProgress(
+  scrollRatio: number
+): [number, number, number] {
+  const clamped = Math.max(0, Math.min(1, scrollRatio));
+  const seg1 = Math.min(100, Math.round((clamped / (1 / 3)) * 100));
+  const seg2 =
+    clamped <= 1 / 3
+      ? 0
+      : Math.min(100, Math.round(((clamped - 1 / 3) / (1 / 3)) * 100));
+  const seg3 =
+    clamped <= 2 / 3
+      ? 0
+      : Math.min(100, Math.round(((clamped - 2 / 3) / (1 / 3)) * 100));
+  return [seg1, seg2, seg3];
+}
+</file>
+
+<file path="components/EmeraldCheckStamp.tsx" action="create">
+"use client";
+
+import React from "react";
+import { Check } from "lucide-react";
+
+interface EmeraldCheckStampProps {
+  label: string;
+  sublabel?: string;
+  size?: "sm" | "lg";
+}
+
+/**
+ * Slack-style circular Emerald completion stamp (#10B981 / #2E7D5B)
+ * with bold white checkmark and tactile spring-pop entrance.
+ */
+export function EmeraldCheckStamp({
+  label,
+  sublabel,
+  size = "sm",
+}: EmeraldCheckStampProps) {
+  const isLarge = size === "lg";
+
+  return (
+    <div
+      className={`animate-emerald-stamp inline-flex items-center gap-3 rounded-2xl border ${
+        isLarge ? "px-5 py-3.5" : "px-3.5 py-2"
+      }`}
+      style={{
+        backgroundColor:
+          "color-mix(in srgb, var(--accent-mastery) 13%, var(--bg-card))",
+        borderColor: "var(--accent-mastery)",
+      }}
+    >
+      <span
+        className={`inline-flex items-center justify-center rounded-full shrink-0 text-white shadow-sm ${
+          isLarge ? "w-9 h-9" : "w-6 h-6"
+        }`}
+        style={{
+          backgroundColor: "var(--accent-mastery)",
+          boxShadow:
+            "0 0 0 4px color-mix(in srgb, var(--accent-mastery) 24%, transparent)",
+        }}
+      >
+        <Check
+          className={isLarge ? "w-5 h-5" : "w-3.5 h-3.5"}
+          strokeWidth={3.25}
+        />
+      </span>
+
+      <div className="text-left">
+        <div
+          className={`${isLarge ? "text-sm" : "text-xs"} font-extrabold leading-tight`}
+          style={{
+            color: "var(--accent-mastery)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          {label}
+        </div>
+        {sublabel && (
+          <div
+            className="text-[11px] font-medium leading-snug"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {sublabel}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+</file>
+
+<file path="components/GkSlideCard.tsx" action="create">
+"use client";
+
+import React, { useEffect, useRef } from "react";
+import { ArrowRight, Sparkles, BookOpenCheck } from "lucide-react";
+import { renderInlineBold } from "@/components/TranceReader";
+
+interface GkSlideCardProps {
+  open: boolean;
+  nodeTitle: string;
+  gkNotes: string[];
+  baselineGk: string[];
+  onClose: () => void;
+}
+
+/**
+ * Left-Swipe GK Prerequisite Points Card.
+ * Swiping Right (->) anywhere on the card or clicking "Return" closes it
+ * without disturbing Stage 2's exact scroll offset.
+ */
+export function GkSlideCard({
+  open,
+  nodeTitle,
+  gkNotes,
+  baselineGk,
+  onClose,
+}: GkSlideCardProps) {
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" || e.key === "ArrowRight") {
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  function handleTouchStart(e: React.TouchEvent) {
+    const t = e.touches.item(0);
+    if (!t) return;
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+  }
+
+  function handleTouchEnd(e: React.TouchEvent) {
+    const start = touchStartRef.current;
+    const t = e.changedTouches.item(0);
+    touchStartRef.current = null;
+    if (!start || !t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (dx > 65 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      onClose();
+    }
+  }
+
+  return (
+    <div
+      onClick={onClose}
+      role="presentation"
+      className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs cursor-pointer"
+    >
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="GK Prerequisite Points"
+        onClick={(e) => e.stopPropagation()}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className="animate-card-deal w-full max-w-md h-full border-l p-6 overflow-y-auto flex flex-col justify-between gap-6 cursor-default"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="space-y-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Sparkles
+                className="w-4 h-4"
+                style={{ color: "var(--accent-curiosity)" }}
+              />
+              <span
+                className="text-xs font-extrabold uppercase tracking-wider"
+                style={{
+                  color: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Prerequisite GK Points
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              Return
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div>
+            <h2
+              className="text-lg font-extrabold leading-snug"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              {nodeTitle}
+            </h2>
+            <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+              Quick foundational definitions so you never hit an unexplained term.
+            </p>
+          </div>
+
+          {gkNotes.length > 0 ? (
+            <ul className="space-y-3">
+              {gkNotes.map((note, idx) => (
+                <li
+                  key={idx}
+                  className="rounded-2xl border p-4 text-sm leading-relaxed"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  {renderInlineBold(note)}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div
+              className="rounded-2xl border p-5 space-y-2.5"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <BookOpenCheck
+                  className="w-4 h-4"
+                  style={{ color: "var(--accent-mastery)" }}
+                />
+                <span
+                  className="text-sm font-extrabold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  Self-Contained Module
+                </span>
+              </div>
+              <p
+                className="text-xs leading-relaxed mb-0"
+                style={{ color: "var(--text-muted)" }}
+              >
+                No special obscure prerequisite terms are required for this
+                concept—everything is built from first principles inside the card.
+              </p>
+            </div>
+          )}
+
+          {baselineGk.length > 0 && (
+            <div className="space-y-2 pt-2">
+              <div
+                className="text-[11px] font-bold uppercase tracking-wider"
+                style={{
+                  color: "var(--text-muted)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Assumed Path Baseline
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {baselineGk.map((term, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2.5 py-1 rounded-full border text-xs font-semibold"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    {term}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div
+          className="text-center text-xs font-bold pt-4 border-t"
+          style={{
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-muted)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          Swipe Right &rarr; to return to your exact reading spot
+        </div>
+      </aside>
+    </div>
+  );
+}
+</file>
+
+<file path="components/Stage3QuestionCard.tsx" action="create">
+"use client";
+
+import React, { useState } from "react";
+import { Check, Copy, Lightbulb, Lock, ArrowRight } from "lucide-react";
+import type { LocalQuestionResponse, Stage3Question } from "@/lib/db";
+import { EmeraldCheckStamp } from "@/components/EmeraldCheckStamp";
+
+interface Stage3QuestionCardProps {
+  question: Stage3Question;
+  questionIndex: number;
+  totalQuestions: number;
+  pathTitle: string;
+  nodeTitle: string;
+  existingResponse: LocalQuestionResponse | null;
+  onSaveAbResponse: (option: "A" | "B") => Promise<void>;
+  onSaveApplicationResponse: (answerText: string) => Promise<void>;
+  onAdvanceNext: () => void;
+  isFinalQuestion: boolean;
+}
+
+export function Stage3QuestionCard({
+  question,
+  questionIndex,
+  totalQuestions,
+  pathTitle,
+  nodeTitle,
+  existingResponse,
+  onSaveAbResponse,
+  onSaveApplicationResponse,
+  onAdvanceNext,
+  isFinalQuestion,
+}: Stage3QuestionCardProps) {
+  const [draftAnswer, setDraftAnswer] = useState(
+    () => existingResponse?.answerText ?? ""
+  );
+  const [saving, setSaving] = useState(false);
+  const [copiedForCritique, setCopiedForCritique] = useState(false);
+
+  const isAnswered = Boolean(existingResponse?.isCompleted);
+  const nextLabel = isFinalQuestion
+    ? "Finish Module →"
+    : `Next Question (${questionIndex + 2}/${totalQuestions}) →`;
+
+  async function handleCopyForLlmCritique() {
+    if (question.type !== "complex_application") return;
+    const text = [
+      `Act as a Principal Engineer / Applied Scientist reviewing my technical solution for "${nodeTitle}" (${pathTitle}).`,
+      "",
+      `PROBLEM: ${question.prompt}`,
+      "",
+      `MY RECORDED SOLUTION:\n${draftAnswer.trim()}`,
+      "",
+      "Critique my reasoning directly: highlight what is strong, expose any blind spots or edge-case failures, and suggest how to tighten the architecture.",
+    ].join("\n");
+
+    await navigator.clipboard.writeText(text);
+    setCopiedForCritique(true);
+    setTimeout(() => setCopiedForCritique(false), 2400);
+  }
+
+  // ============================================================================
+  // TYPE 1: BINARY A/B MISCONCEPTION DIAGNOSTIC (Single-Screen Card)
+  // ============================================================================
+  if (question.type === "ab_misconception") {
+    const picked = existingResponse?.selectedOption ?? null;
+
+    return (
+      <div className="min-h-dvh flex flex-col justify-center px-4 py-6 max-w-2xl mx-auto">
+        <div
+          className="animate-card-deal rounded-3xl border p-6 sm:p-8 space-y-5 shadow-xs"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: isAnswered
+              ? "var(--accent-mastery)"
+              : "var(--border-subtle)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 text-xs font-extrabold uppercase tracking-wider">
+            <span
+              style={{
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              Diagnostic A/B · {questionIndex + 1} of {totalQuestions}
+            </span>
+            <span
+              style={{
+                color: "var(--text-muted)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {nodeTitle}
+            </span>
+          </div>
+
+          <h2
+            className="text-xl sm:text-2xl font-extrabold leading-snug"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            {question.prompt}
+          </h2>
+
+          <div className="space-y-3">
+            {(
+              [
+                {
+                  key: "A" as const,
+                  text: question.optionA,
+                  rationale: question.rationaleA,
+                },
+                {
+                  key: "B" as const,
+                  text: question.optionB,
+                  rationale: question.rationaleB,
+                },
+              ] as const
+            ).map((opt) => {
+              const isSelected = picked === opt.key;
+              const isCorrect = question.correctOption === opt.key;
+
+              let borderColor = "var(--border-subtle)";
+              if (picked) {
+                if (isCorrect) {
+                  borderColor = "var(--accent-mastery)";
+                } else if (isSelected) {
+                  borderColor = "var(--accent-curiosity)";
+                }
+              }
+
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => void onSaveAbResponse(opt.key)}
+                  className="w-full text-left rounded-2xl border p-4 transition-all cursor-pointer space-y-2.5"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor,
+                    borderWidth: picked && (isSelected || isCorrect) ? "2px" : "1px",
+                  }}
+                >
+                  <div className="flex items-start gap-3">
+                    <span
+                      className="w-7 h-7 rounded-full border flex items-center justify-center text-xs font-extrabold shrink-0"
+                      style={{
+                        borderColor,
+                        backgroundColor:
+                          picked && isCorrect
+                            ? "var(--accent-mastery)"
+                            : isSelected
+                              ? "var(--accent-curiosity)"
+                              : "var(--bg-card)",
+                        color:
+                          picked && (isCorrect || isSelected)
+                            ? "#FFFFFF"
+                            : "var(--text-body)",
+                        fontFamily: "var(--font-heading), sans-serif",
+                      }}
+                    >
+                      {opt.key}
+                    </span>
+                    <span className="text-sm sm:text-base font-bold leading-snug pt-0.5">
+                      {opt.text}
+                    </span>
+                  </div>
+
+                  {/* Instant Diagnostic & Misconception Reveal */}
+                  {picked && (
+                    <div
+                      className="ml-10 pt-2 border-t text-xs sm:text-sm leading-relaxed"
+                      style={{
+                        borderColor: "var(--border-subtle)",
+                        color: isCorrect
+                          ? "var(--accent-mastery)"
+                          : "var(--text-body)",
+                      }}
+                    >
+                      <span
+                        className="font-extrabold uppercase tracking-wider text-[10px] mr-1.5"
+                        style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                      >
+                        {isCorrect
+                          ? "Verified Mechanism:"
+                          : isSelected
+                            ? "Why This Trap Happens:"
+                            : "Common Misconception:"}
+                      </span>
+                      {opt.rationale}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            className="pt-3 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            {isAnswered ? (
+              <>
+                <EmeraldCheckStamp
+                  label="Diagnostic Complete"
+                  sublabel="Swipe Right → for next card"
+                />
+                <button
+                  type="button"
+                  onClick={onAdvanceNext}
+                  className="px-4 py-2.5 rounded-xl text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-mastery)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {nextLabel}
+                </button>
+              </>
+            ) : (
+              <div
+                className="inline-flex items-center gap-1.5 text-xs font-bold"
+                style={{
+                  color: "var(--text-muted)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Pick Option A or B to unlock Swipe Right &rarr;
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // TYPE 2: COMPLEX APPLICATION CHALLENGE (Scrollable Card + Answer Recorder)
+  // ============================================================================
+  return (
+    <div className="min-h-dvh px-4 py-8 pb-28 max-w-2xl mx-auto">
+      <div
+        className="animate-card-deal rounded-3xl border p-6 sm:p-8 space-y-5 shadow-xs"
+        style={{
+          backgroundColor: "var(--bg-card)",
+          borderColor: isAnswered
+            ? "var(--accent-mastery)"
+            : "var(--border-subtle)",
+        }}
+      >
+        <div className="flex items-center justify-between gap-2 text-xs font-extrabold uppercase tracking-wider">
+          <span
+            style={{
+              color: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Complex Application · {questionIndex + 1} of {totalQuestions}
+          </span>
+          <span
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Open Synthesis
+          </span>
+        </div>
+
+        <h2
+          className="text-xl sm:text-2xl font-extrabold leading-snug"
+          style={{ fontFamily: "var(--font-heading), sans-serif" }}
+        >
+          {nodeTitle}
+        </h2>
+
+        <div className="text-base leading-relaxed whitespace-pre-line">
+          {question.prompt}
+        </div>
+
+        <div className="space-y-3 pt-2">
+          <label
+            htmlFor={`app-answer-${question.id}`}
+            className="block text-xs font-extrabold uppercase tracking-wider"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Record Your Reasoning / Architecture Solution
+          </label>
+          <textarea
+            id={`app-answer-${question.id}`}
+            rows={6}
+            value={draftAnswer}
+            onChange={(e) => setDraftAnswer(e.target.value)}
+            placeholder="Think through the physical/logical constraints, trade-offs, and your proposed design..."
+            className="w-full p-4 rounded-2xl border text-sm leading-relaxed outline-none focus:ring-2"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-body)",
+            }}
+          />
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={saving || draftAnswer.trim().length === 0}
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await onSaveApplicationResponse(draftAnswer.trim());
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              className="px-5 py-2.5 rounded-xl font-extrabold text-xs text-white disabled:opacity-45 cursor-pointer"
+              style={{
+                backgroundColor: "var(--accent-mastery)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {saving
+                ? "Recording..."
+                : isAnswered
+                  ? "Update Recorded Solution"
+                  : "Record Solution"}
+            </button>
+
+            {isAnswered && (
+              <button
+                type="button"
+                onClick={() => void handleCopyForLlmCritique()}
+                className="px-3.5 py-2.5 rounded-xl border font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {copiedForCritique ? (
+                  <>
+                    <Check
+                      className="w-3.5 h-3.5"
+                      style={{ color: "var(--accent-mastery)" }}
+                    />
+                    Copied for LLM Critique!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy for LLM Critique
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Optional Expert Considerations revealed ONLY after recording */}
+        {isAnswered && question.keyConsiderations && (
+          <div
+            className="rounded-2xl border p-4 space-y-1.5"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div
+              className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider"
+              style={{
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Lightbulb className="w-3.5 h-3.5" />
+              Expert Lens to Compare Against
+            </div>
+            <p className="text-xs sm:text-sm leading-relaxed mb-0">
+              {question.keyConsiderations}
+            </p>
+          </div>
+        )}
+
+        <div
+          className="pt-3 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          {isAnswered ? (
+            <>
+              <EmeraldCheckStamp
+                label="Solution Recorded"
+                sublabel="Swipe Right → to continue"
+              />
+              <button
+                type="button"
+                onClick={onAdvanceNext}
+                className="px-4 py-2.5 rounded-xl text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--accent-mastery)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {nextLabel}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </>
+          ) : (
+            <div
+              className="inline-flex items-center gap-1.5 text-xs font-bold"
+              style={{
+                color: "var(--text-muted)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Record your solution to unlock Swipe Right &rarr;
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+</file>
+
+<file path="components/CardDeckReader.tsx" action="create">
+"use client";
+
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useLiveQuery } from "dexie-react-hooks";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Menu,
+  X,
+  ChevronDown,
+  Sparkles,
+  CheckCircle2,
+  CircleDot,
+  Lock,
+  RotateCcw,
+  Zap,
+  BookOpen,
+} from "lucide-react";
+import {
+  db,
+  getNodeQuestionIndex,
+  getNodeStage,
+  normalizeEpisodeQuestions,
+  recomputePathUnlocks,
+  type CardStage,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+  type LocalQuestionResponse,
+} from "@/lib/db";
+import {
+  canAdvanceFromCardStage,
+  classifyGestureAxis,
+  computeNextStageTransition,
+  evaluateHorizontalSwipeCommit,
+  evaluatePullToRevealChrome,
+  type GestureAxis,
+} from "@/lib/card-deck-engine";
+import {
+  computeThreeSegmentProgress,
+  parseStoryBlocks,
+} from "@/lib/reader-engine";
+import { computeNextNavVisibility } from "@/lib/preferences";
+import {
+  createScrollProgressSyncer,
+  enqueueSyncMutations,
+} from "@/lib/sync-client";
+import { EmeraldCheckStamp } from "@/components/EmeraldCheckStamp";
+import { GkSlideCard } from "@/components/GkSlideCard";
+import { Stage3QuestionCard } from "@/components/Stage3QuestionCard";
+import { renderInlineBold } from "@/components/TranceReader";
+
+interface CardDeckReaderProps {
+  userId: string;
+  path: LocalPath;
+  node: LocalConceptNode;
+  episode: LocalEpisode;
+  allPathNodes: LocalConceptNode[];
+  unlockedReadySiblings: LocalConceptNode[];
+  onSelectNode: (nodeId: string) => void;
+  onBackToHome: () => void;
+  onGoToPlanForRefuel: () => void;
+  onChromeVisibilityChange: (visible: boolean) => void;
+}
+
+const STAGE_ORDER: Record<CardStage, number> = {
+  hook: 0,
+  content: 1,
+  questions: 2,
+};
+
+export function CardDeckReader({
+  userId,
+  path,
+  node,
+  episode,
+  allPathNodes,
+  unlockedReadySiblings,
+  onSelectNode,
+  onBackToHome,
+  onGoToPlanForRefuel,
+  onChromeVisibilityChange,
+}: CardDeckReaderProps) {
+  const questions = useMemo(
+    () => normalizeEpisodeQuestions(episode),
+    [episode]
+  );
+
+  const initialStage = useMemo<CardStage>(() => {
+    const saved = getNodeStage(node);
+    if (saved === "questions" && questions.length === 0) {
+      return "content";
+    }
+    return saved;
+  }, [node, questions.length]);
+
+  const [stage, setStage] = useState<CardStage>(() => initialStage);
+  const [maxUnlockedStage, setMaxUnlockedStage] = useState<CardStage>(
+    () => initialStage
+  );
+  const [questionIndex, setQuestionIndex] = useState<number>(() =>
+    Math.min(getNodeQuestionIndex(node), Math.max(0, questions.length - 1))
+  );
+  const [chromeVisible, setChromeVisible] = useState(false);
+  const [gkOpen, setGkOpen] = useState(false);
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
+  const [scrollRatio, setScrollRatio] = useState(0);
+  const [maxScrollY, setMaxScrollY] = useState(0);
+  const [dragX, setDragX] = useState(0);
+  const [gateHint, setGateHint] = useState<string | null>(null);
+  const [moduleMastered, setModuleMastered] = useState(
+    () => node.status === "completed" || node.status === "skipped"
+  );
+
+  const contentArticleRef = useRef<HTMLElement | null>(null);
+  const initialRestoreDoneRef = useRef<string | null>(null);
+  const prevScrollYRef = useRef(0);
+  const directionAnchorYRef = useRef(0);
+  const lastDirectionRef = useRef<"up" | "down" | null>(null);
+
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(
+    null
+  );
+  const gestureAxisRef = useRef<GestureAxis>("undecided");
+
+  const nodeResponses = useLiveQuery(
+    () => db.questionResponses.where("nodeId").equals(node.id).toArray(),
+    [node.id],
+    [] as LocalQuestionResponse[]
+  );
+
+  const responseByQuestionId = useMemo(
+    () => new Map(nodeResponses.map((r) => [r.questionId, r])),
+    [nodeResponses]
+  );
+
+  const blocks = useMemo(
+    () => parseStoryBlocks(episode.bodyMarkdown),
+    [episode.bodyMarkdown]
+  );
+
+  const totalParagraphs = useMemo(
+    () => blocks.filter((b) => b.type === "paragraph").length,
+    [blocks]
+  );
+
+  const twistInsertParagraphIdx = useMemo(
+    () => Math.max(1, Math.floor(totalParagraphs * 0.65)),
+    [totalParagraphs]
+  );
+
+  // Sync chrome visibility upward so AppShell hides/shows BottomNavBar in lockstep
+  useEffect(() => {
+    onChromeVisibilityChange(chromeVisible);
+  }, [chromeVisible, onChromeVisibilityChange]);
+
+  // Restore default bottom nav visibility when leaving reader
+  useEffect(() => {
+    return () => {
+      onChromeVisibilityChange(true);
+    };
+  }, [onChromeVisibilityChange]);
+
+  const persistNodeStageState = useCallback(
+    async (updates: {
+      nextStage?: CardStage;
+      nextQuestionIndex?: number;
+      nextStatus?: LocalConceptNode["status"];
+      resetParagraph?: boolean;
+    }) => {
+      const latest = (await db.conceptNodes.get(node.id)) ?? node;
+      const now = new Date().toISOString();
+      const updatedNode: LocalConceptNode = {
+        ...latest,
+        status: updates.nextStatus ?? latest.status,
+        currentStage: updates.nextStage ?? latest.currentStage ?? "hook",
+        currentQuestionIndex:
+          updates.nextQuestionIndex ?? latest.currentQuestionIndex ?? 0,
+        lastParagraphIndex: updates.resetParagraph
+          ? 0
+          : latest.lastParagraphIndex,
+        updatedAt: now,
+      };
+      const updatedPath: LocalPath = {
+        ...path,
+        lastActiveNodeId:
+          updates.nextStatus === "completed" ? null : updatedNode.id,
+        updatedAt: now,
+      };
+
+      await db.conceptNodes.put(updatedNode);
+      await db.paths.put(updatedPath);
+
+      const newlyUnlocked =
+        updates.nextStatus === "completed"
+          ? await recomputePathUnlocks(path.id)
+          : [];
+
+      await enqueueSyncMutations([
+        {
+          entityType: "path",
+          entityId: updatedPath.id,
+          action: "upsert",
+          payload: updatedPath,
+          updatedAt: now,
+        },
+        {
+          entityType: "node",
+          entityId: updatedNode.id,
+          action: "upsert",
+          payload: updatedNode,
+          updatedAt: now,
+        },
+        ...newlyUnlocked.map((child) => ({
+          entityType: "node" as const,
+          entityId: child.id,
+          action: "upsert" as const,
+          payload: child,
+          updatedAt: child.updatedAt,
+        })),
+      ]);
+    },
+    [node, path]
+  );
+
+  // Promote unlocked -> in_progress once on mount
+  useEffect(() => {
+    if (node.status === "unlocked") {
+      void persistNodeStageState({
+        nextStatus: "in_progress",
+        nextStage: initialStage,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // STRICT ZERO-JUMP RESTORE: Runs strictly ONCE per node.id when entering Stage 2
+  useEffect(() => {
+    if (stage !== "content") {
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+      prevScrollYRef.current = 0;
+      directionAnchorYRef.current = 0;
+      return;
+    }
+
+    const measureDoc = () => {
+      const max = Math.max(
+        0,
+        document.documentElement.scrollHeight - window.innerHeight
+      );
+      setMaxScrollY(max);
+      const y = Math.max(0, window.scrollY);
+      setScrollRatio(max > 0 ? Math.min(1, y / max) : 1);
+    };
+
+    const timer = setTimeout(() => {
+      if (
+        initialRestoreDoneRef.current !== node.id &&
+        node.lastParagraphIndex > 0 &&
+        contentArticleRef.current
+      ) {
+        initialRestoreDoneRef.current = node.id;
+        const targetEl = contentArticleRef.current.querySelector(
+          `[data-paragraph-index="${node.lastParagraphIndex}"]`
+        );
+        if (targetEl && "scrollIntoView" in targetEl) {
+          targetEl.scrollIntoView({
+            behavior: "instant" as ScrollBehavior,
+            block: "start",
+          });
+          const settledY = Math.max(0, window.scrollY);
+          prevScrollYRef.current = settledY;
+          directionAnchorYRef.current = settledY;
+          measureDoc();
+          return;
+        }
+      }
+      initialRestoreDoneRef.current = node.id;
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+      prevScrollYRef.current = 0;
+      directionAnchorYRef.current = 0;
+      measureDoc();
+    }, 45);
+
+    return () => clearTimeout(timer);
+    // Intentionally keyed to [stage, node.id] so 500ms lastParagraphIndex saves NEVER re-scroll!
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, node.id]);
+
+  // Debounced scroll paragraph persistence (500ms local, 12s / visibilitychange cloud)
+  const progressSyncer = useMemo(
+    () =>
+      createScrollProgressSyncer({
+        onLocalPersist: async (targetNodeId, paragraphIdx) => {
+          const latest = await db.conceptNodes.get(targetNodeId);
+          if (
+            !latest ||
+            latest.status === "completed" ||
+            latest.lastParagraphIndex === paragraphIdx
+          ) {
+            return;
+          }
+          await db.conceptNodes.update(targetNodeId, {
+            lastParagraphIndex: paragraphIdx,
+            updatedAt: new Date().toISOString(),
+          });
+        },
+        onCloudFlush: async (targetNodeId, paragraphIdx) => {
+          const latest = await db.conceptNodes.get(targetNodeId);
+          if (!latest) return;
+          const now = new Date().toISOString();
+          const payload: LocalConceptNode = {
+            ...latest,
+            lastParagraphIndex: paragraphIdx,
+            updatedAt: now,
+          };
+          await enqueueSyncMutations([
+            {
+              entityType: "node",
+              entityId: payload.id,
+              action: "upsert",
+              payload,
+              updatedAt: now,
+            },
+          ]);
+        },
+      }),
+    []
+  );
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        void progressSyncer.flushImmediately();
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      void progressSyncer.flushImmediately();
+    };
+  }, [progressSyncer]);
+
+  // Scroll + Wheel listener for Zero-Chrome Pull-to-Reveal and Stage 2 85% gate
+  useEffect(() => {
+    function handleScroll() {
+      const y = Math.max(0, window.scrollY);
+      const max = Math.max(
+        0,
+        document.documentElement.scrollHeight - window.innerHeight
+      );
+      setMaxScrollY(max);
+      setScrollRatio(max > 0 ? Math.min(1, y / max) : 1);
+
+      const frameDelta = y - prevScrollYRef.current;
+      if (frameDelta > 0 && lastDirectionRef.current !== "down") {
+        lastDirectionRef.current = "down";
+        directionAnchorYRef.current = prevScrollYRef.current;
+      } else if (frameDelta < 0 && lastDirectionRef.current !== "up") {
+        lastDirectionRef.current = "up";
+        directionAnchorYRef.current = prevScrollYRef.current;
+      }
+      prevScrollYRef.current = y;
+
+      if (max > 16) {
+        setChromeVisible((prevVisible) =>
+          computeNextNavVisibility({
+            previousScrollY: directionAnchorYRef.current,
+            currentScrollY: y,
+            currentlyVisible: prevVisible,
+            maxScrollY: max,
+          })
+        );
+      }
+
+      if (stage === "content" && contentArticleRef.current) {
+        const paragraphs = contentArticleRef.current.querySelectorAll(
+          "[data-paragraph-index]"
+        );
+        const viewportMid = window.innerHeight * 0.45;
+        let activeIdx = 0;
+        paragraphs.forEach((el) => {
+          const rect = el.getBoundingClientRect();
+          if (rect.top <= viewportMid) {
+            const parsed = Number(el.getAttribute("data-paragraph-index") ?? 0);
+            if (!Number.isNaN(parsed)) activeIdx = parsed;
+          }
+        });
+        progressSyncer.recordScroll(node.id, activeIdx);
+      }
+    }
+
+    function handleWheel(e: WheelEvent) {
+      if (gkOpen || checklistOpen) return;
+      const y = Math.max(0, window.scrollY);
+      setChromeVisible((prevVisible) =>
+        evaluatePullToRevealChrome({
+          scrollTop: y,
+          wheelDeltaY: e.deltaY,
+          currentlyVisible: prevVisible,
+        })
+      );
+    }
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener("wheel", handleWheel, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener("wheel", handleWheel);
+    };
+  }, [stage, node.id, gkOpen, checklistOpen, progressSyncer]);
+
+  const currentQuestion =
+    stage === "questions" ? (questions.at(questionIndex) ?? null) : null;
+  const currentQuestionResponse = currentQuestion
+    ? (responseByQuestionId.get(currentQuestion.id) ?? null)
+    : null;
+  const isCurrentQuestionAnswered = Boolean(
+    currentQuestionResponse?.isCompleted
+  );
+
+  const stageGate = canAdvanceFromCardStage({
+    stage,
+    scrollRatio,
+    maxScrollY,
+    isCurrentQuestionAnswered,
+  });
+
+  const flashGateHint = useCallback((msg: string) => {
+    setGateHint(msg);
+    setTimeout(() => setGateHint(null), 2200);
+  }, []);
+
+  const handleAdvanceForward = useCallback(() => {
+    if (moduleMastered) return;
+
+    if (!stageGate.allowed) {
+      if (stageGate.reason) flashGateHint(stageGate.reason);
+      return;
+    }
+
+    setGateHint(null);
+    setChromeVisible(false);
+    setBranchMenuOpen(false);
+
+    const transition = computeNextStageTransition({
+      currentStage: stage,
+      currentQuestionIndex: questionIndex,
+      totalQuestions: questions.length,
+    });
+
+    if (transition.completesNode) {
+      setModuleMastered(true);
+      void persistNodeStageState({
+        nextStatus: "completed",
+        nextStage: transition.nextStage,
+        nextQuestionIndex: transition.nextQuestionIndex,
+        resetParagraph: true,
+      });
+      return;
+    }
+
+    setStage(transition.nextStage);
+    setQuestionIndex(transition.nextQuestionIndex);
+    setMaxUnlockedStage((prev) =>
+      STAGE_ORDER[transition.nextStage] > STAGE_ORDER[prev]
+        ? transition.nextStage
+        : prev
+    );
+
+    void persistNodeStageState({
+      nextStatus: "in_progress",
+      nextStage: transition.nextStage,
+      nextQuestionIndex: transition.nextQuestionIndex,
+      resetParagraph: transition.nextStage === "questions",
+    });
+  }, [
+    moduleMastered,
+    stageGate,
+    flashGateHint,
+    stage,
+    questionIndex,
+    questions.length,
+    persistNodeStageState,
+  ]);
+
+  // EC-3: Keyboard ArrowLeft (GK) / ArrowRight (Advance) parity for desktop
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (gkOpen || checklistOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "TEXTAREA" ||
+          target.tagName === "INPUT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === "ArrowRight") {
+        handleAdvanceForward();
+      } else if (e.key === "ArrowLeft" && (stage === "hook" || stage === "content")) {
+        setGkOpen(true);
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [gkOpen, checklistOpen, stage, handleAdvanceForward]);
+
+  // Touch handlers with 12px axis-lock + pull-down chrome reveal
+  function handleTouchStart(e: React.TouchEvent) {
+    if (gkOpen || checklistOpen) return;
+    const t = e.touches.item(0);
+    if (!t) return;
+    touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+    gestureAxisRef.current = "undecided";
+  }
+
+  function handleTouchMove(e: React.TouchEvent) {
+    const start = touchStartRef.current;
+    const t = e.touches.item(0);
+    if (!start || !t) return;
+
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const nextAxis = classifyGestureAxis({
+      dx,
+      dy,
+      currentAxis: gestureAxisRef.current,
+    });
+    gestureAxisRef.current = nextAxis;
+
+    if (nextAxis === "horizontal") {
+      // Dampen horizontal drag smoothly when swipe right is gated
+      const dampened =
+        dx > 0 && !stageGate.allowed ? Math.min(34, dx * 0.22) : dx * 0.65;
+      setDragX(Math.max(-140, Math.min(140, dampened)));
+    }
+  }
+
+  function handleTouchEnd(e: React.TouchEvent) {
+    const start = touchStartRef.current;
+    const t = e.changedTouches.item(0);
+    const axis = gestureAxisRef.current;
+    touchStartRef.current = null;
+    gestureAxisRef.current = "undecided";
+    setDragX(0);
+
+    if (!start || !t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+
+    if (axis === "horizontal") {
+      const commit = evaluateHorizontalSwipeCommit({
+        dx,
+        elapsedMs: Date.now() - start.time,
+        canSwipeRight: stageGate.allowed,
+        canSwipeLeftForGk: stage === "hook" || stage === "content",
+      });
+
+      if (commit === "advance") {
+        handleAdvanceForward();
+      } else if (commit === "open_gk") {
+        setGkOpen(true);
+      } else if (commit === "blocked_right" && stageGate.reason) {
+        flashGateHint(stageGate.reason);
+      }
+      return;
+    }
+
+    // Vertical pull-down at scrollTop === 0 reveals Zero-Chrome Top & Bottom bars
+    const y = Math.max(0, window.scrollY);
+    setChromeVisible((prevVisible) =>
+      evaluatePullToRevealChrome({
+        scrollTop: y,
+        pullDeltaY: dy,
+        currentlyVisible: prevVisible,
+      })
+    );
+  }
+
+  async function saveQuestionResponse(params: {
+    questionId: string;
+    questionType: "ab_misconception" | "complex_application";
+    selectedOption?: "A" | "B" | null;
+    answerText?: string | null;
+  }) {
+    const now = new Date().toISOString();
+    const existing = await db.questionResponses
+      .where("[userId+nodeId+questionId]")
+      .equals([userId, node.id, params.questionId])
+      .first();
+
+    const record: LocalQuestionResponse = {
+      id: existing?.id ?? crypto.randomUUID(),
+      userId,
+      pathId: path.id,
+      nodeId: node.id,
+      questionId: params.questionId,
+      questionType: params.questionType,
+      selectedOption: params.selectedOption ?? null,
+      answerText: params.answerText ?? null,
+      isCompleted: true,
+      updatedAt: now,
+    };
+
+    await db.questionResponses.put(record);
+    await enqueueSyncMutations([
+      {
+        entityType: "response",
+        entityId: record.id,
+        action: "upsert",
+        payload: record,
+        updatedAt: now,
+      },
+    ]);
+  }
+
+  async function handleClearCurrentModule() {
+    const now = new Date().toISOString();
+    const resetNode: LocalConceptNode = {
+      ...node,
+      hasContent: false,
+      currentStage: "hook",
+      currentQuestionIndex: 0,
+      lastParagraphIndex: 0,
+      status: "unlocked",
+      updatedAt: now,
+    };
+    const existingResponses = await db.questionResponses
+      .where("nodeId")
+      .equals(node.id)
+      .toArray();
+
+    await db.transaction(
+      "rw",
+      db.episodes,
+      db.conceptNodes,
+      db.questionResponses,
+      async () => {
+        await db.episodes.delete(node.id);
+        await db.questionResponses.where("nodeId").equals(node.id).delete();
+        await db.conceptNodes.put(resetNode);
+      }
+    );
+
+    await enqueueSyncMutations([
+      {
+        entityType: "episode",
+        entityId: node.id,
+        action: "delete",
+        updatedAt: now,
+      },
+      {
+        entityType: "node",
+        entityId: resetNode.id,
+        action: "upsert",
+        resetStatus: true,
+        payload: resetNode,
+        updatedAt: now,
+      },
+      ...existingResponses.map((r) => ({
+        entityType: "response" as const,
+        entityId: r.id,
+        action: "delete" as const,
+        updatedAt: now,
+      })),
+    ]);
+
+    setChecklistOpen(false);
+    onGoToPlanForRefuel();
+  }
+
+  const nextUpNode = useMemo(() => {
+    const remainingReady = allPathNodes.filter(
+      (n) =>
+        n.id !== node.id &&
+        n.hasContent &&
+        (n.status === "unlocked" || n.status === "in_progress")
+    );
+    return remainingReady.at(0) ?? null;
+  }, [allPathNodes, node.id]);
+
+  const [seg1, seg2, seg3] =
+    stage === "hook"
+      ? [100, 0, 0]
+      : stage === "content"
+        ? computeThreeSegmentProgress(scrollRatio)
+        : [100, 100, moduleMastered ? 100 : Math.round(((questionIndex + 1) / Math.max(1, questions.length)) * 100)];
+
+  const siblingPosition =
+    unlockedReadySiblings.findIndex((s) => s.id === node.id) + 1;
+
+  return (
+    <div
+      className="min-h-dvh card-touch-surface relative overflow-x-clip"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+    >
+      {/* 1. Minimal 3-Segment 2px Top Spatial Progress Thread */}
+      <div className="fixed top-0 left-0 right-0 z-50 grid grid-cols-3 gap-1 px-0.5 pointer-events-none">
+        {[seg1, seg2, seg3].map((pct, idx) => (
+          <div
+            key={idx}
+            className="h-[2.5px] w-full overflow-hidden"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+          >
+            <div
+              className="h-full transition-all duration-200"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: moduleMastered
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+
+      {/* 2. Zero-Chrome Pull-to-Reveal Top Header with 3-Pill Backward Stage Bar */}
+      <header
+        className={`fixed top-0.5 left-0 right-0 z-40 border-b backdrop-blur-md px-3.5 py-2.5 transition-transform duration-300 ${
+          chromeVisible ? "translate-y-0" : "-translate-y-full"
+        }`}
+        style={{
+          backgroundColor:
+            "color-mix(in srgb, var(--bg-canvas) 92%, transparent)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="max-w-2xl mx-auto flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onBackToHome}
+            className="inline-flex items-center gap-1 text-xs font-bold py-1.5 px-2.5 rounded-xl border cursor-pointer shrink-0"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Home
+          </button>
+
+          {/* 3-Pill Stage Bar (Backward Navigation without colliding with Swipe Left = GK) */}
+          <div
+            className="flex items-center gap-1 p-1 rounded-xl border overflow-x-auto"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {(
+              [
+                { id: "hook" as const, label: "1. Question" },
+                { id: "content" as const, label: "2. Concept" },
+                ...(questions.length > 0
+                  ? [
+                      {
+                        id: "questions" as const,
+                        label: `3. Practice (${questions.length})`,
+                      },
+                    ]
+                  : []),
+              ] as const
+            ).map((pill) => {
+              const active = stage === pill.id && !moduleMastered;
+              const unlocked =
+                STAGE_ORDER[pill.id] <= STAGE_ORDER[maxUnlockedStage] ||
+                moduleMastered;
+
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  disabled={!unlocked}
+                  onClick={() => {
+                    if (!unlocked) return;
+                    setModuleMastered(false);
+                    setStage(pill.id);
+                    setChromeVisible(false);
+                  }}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  style={{
+                    backgroundColor: active
+                      ? "var(--bg-canvas)"
+                      : "transparent",
+                    color: active
+                      ? "var(--accent-curiosity)"
+                      : "var(--text-muted)",
+                  }}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {unlockedReadySiblings.length > 1 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setBranchMenuOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold py-1.5 px-2 rounded-xl border cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--accent-curiosity)",
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {siblingPosition || 1}/{unlockedReadySiblings.length}
+                  <ChevronDown className="w-3 h-3" />
+                </button>
+
+                {branchMenuOpen && (
+                  <div
+                    className="absolute right-0 mt-2 w-60 rounded-2xl border p-2 shadow-xl z-50 space-y-1"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    {unlockedReadySiblings.map((sib) => (
+                      <button
+                        key={sib.id}
+                        type="button"
+                        onClick={() => {
+                          setBranchMenuOpen(false);
+                          onSelectNode(sib.id);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                        style={{
+                          backgroundColor:
+                            sib.id === node.id
+                              ? "var(--bg-card)"
+                              : "transparent",
+                          color:
+                            sib.id === node.id
+                              ? "var(--accent-curiosity)"
+                              : "var(--text-body)",
+                          fontFamily: "var(--font-heading), sans-serif",
+                        }}
+                      >
+                        {sib.nodeKey} · {sib.microTitle}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              aria-label="Open Path Checklist Menu"
+              onClick={() => setChecklistOpen(true)}
+              className="p-1.5 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Transient Gate Hint Pill (e.g., if user tries to swipe right before answering or before bottom 15%) */}
+      {gateHint && (
+        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full border text-xs font-extrabold shadow-lg whitespace-nowrap"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--accent-curiosity)",
+            color: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          {gateHint}
+        </div>
+      )}
+
+      {/* 3. Active Card Stage Surface (GPU-Accelerated Horizontal Drag Preview) */}
+      <div
+        style={{
+          transform:
+            dragX !== 0
+              ? `translate3d(${dragX}px, 0, 0) rotate(${dragX * 0.015}deg)`
+              : "none",
+          transition: dragX === 0 ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
+        }}
+      >
+        {/* COMPLETED CELEBRATION CARD */}
+        {moduleMastered ? (
+          <div className="min-h-dvh flex flex-col justify-center px-4 py-8 max-w-xl mx-auto">
+            <div
+              className="animate-card-deal rounded-3xl border p-8 text-center space-y-6"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--accent-mastery)",
+              }}
+            >
+              <div className="flex justify-center">
+                <EmeraldCheckStamp
+                  size="lg"
+                  label="Module Mastered"
+                  sublabel={`${node.nodeKey} · ${node.microTitle}`}
+                />
+              </div>
+
+              <p
+                className="text-sm leading-relaxed"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {nextUpNode
+                  ? `Downstream prerequisites updated. Ready for "${nextUpNode.microTitle}"?`
+                  : "You completed all hydrated modules currently unlocked in this Path."}
+              </p>
+
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                {nextUpNode ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectNode(nextUpNode.id)}
+                    className="w-full sm:w-auto px-5 py-3 rounded-xl font-extrabold text-sm text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--accent-mastery)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    Next Unlocked Module
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onGoToPlanForRefuel}
+                    className="w-full sm:w-auto px-5 py-3 rounded-xl font-extrabold text-sm text-white cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--accent-curiosity)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    Generate Next 3 Modules in Plan &rarr;
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onBackToHome}
+                  className="w-full sm:w-auto px-5 py-3 rounded-xl border font-bold text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Back to Home
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : stage === "hook" ? (
+          /* ================================================================
+             STAGE 1: SINGLE-SCREEN (100dvh) CURIOSITY QUESTION CARD
+             ================================================================ */
+          <div className="min-h-dvh flex flex-col justify-center px-4 py-6 max-w-2xl mx-auto">
+            <div
+              className="animate-card-deal min-h-[78dvh] rounded-3xl border p-6 sm:p-9 flex flex-col justify-between shadow-xs"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider border"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  {path.title}
+                </span>
+                <span
+                  className="text-xs font-bold"
+                  style={{
+                    color: "var(--text-muted)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {node.nodeKey} · Stage 1/3
+                </span>
+              </div>
+
+              <div className="my-8 space-y-4">
+                <h1
+                  className="text-2xl sm:text-3xl font-extrabold leading-snug tracking-tight"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  {node.intrigueQuestion}
+                </h1>
+                <p
+                  className="text-sm sm:text-base font-semibold mb-0"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {node.microTitle}
+                </p>
+              </div>
+
+              <div
+                className="pt-4 border-t flex items-center justify-between gap-3"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setGkOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-muted)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  &larr; GK Points
+                  {episode.gkNotes.length > 0 && ` (${episode.gkNotes.length})`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleAdvanceForward}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl font-extrabold text-xs text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Read Deep Dive
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : stage === "content" ? (
+          /* ================================================================
+             STAGE 2: LONG VERTICALLY SCROLLABLE DEEP-DIVE CONTENT CARD
+             ================================================================ */
+          <div className="px-3 sm:px-5 pt-6 pb-20 max-w-2xl mx-auto">
+            <article
+              ref={contentArticleRef}
+              className="animate-card-deal rounded-3xl border py-7 sm:py-9 shadow-xs"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="story-reader">
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <span
+                    className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider"
+                    style={{
+                      color: "var(--accent-curiosity)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    Stage 2 · Concept Deep Dive
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => setGkOpen(true)}
+                    className="text-[11px] font-bold px-2.5 py-1 rounded-lg border cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    &larr; GK
+                  </button>
+                </div>
+
+                <h1
+                  className="text-2xl sm:text-3xl font-extrabold leading-tight mb-6"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  {node.microTitle}
+                </h1>
+
+                {blocks.map((block, idx) => {
+                  if (block.type === "heading") {
+                    return <h3 key={`h-${idx}`}>{block.text}</h3>;
+                  }
+
+                  const showTwistAfterThis =
+                    Boolean(episode.twistCallout) &&
+                    block.paragraphIndex === twistInsertParagraphIdx;
+
+                  return (
+                    <React.Fragment key={`p-${block.paragraphIndex}`}>
+                      <p data-paragraph-index={block.paragraphIndex}>
+                        {renderInlineBold(block.text)}
+                      </p>
+
+                      {showTwistAfterThis && episode.twistCallout && (
+                        <aside
+                          className="my-7 p-4 rounded-2xl border-l-4"
+                          style={{
+                            backgroundColor: "var(--bg-canvas)",
+                            borderLeftColor: "var(--accent-curiosity)",
+                          }}
+                        >
+                          <div
+                            className="text-xs font-extrabold uppercase tracking-wider mb-1.5 flex items-center gap-1.5"
+                            style={{
+                              color: "var(--accent-curiosity)",
+                              fontFamily: "var(--font-heading), sans-serif",
+                            }}
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            {(
+                              episode.twistType || "Real-World Application"
+                            ).replace(/_/g, " ")}
+                          </div>
+                          <p className="text-base font-medium mb-0 leading-relaxed">
+                            {renderInlineBold(episode.twistCallout)}
+                          </p>
+                        </aside>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+
+                {/* Bottom 15% Swipe-Right Gate Footer */}
+                <div
+                  className="mt-10 pt-6 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <div
+                      className="text-xs font-extrabold uppercase tracking-wider"
+                      style={{
+                        color: stageGate.allowed
+                          ? "var(--accent-mastery)"
+                          : "var(--text-muted)",
+                        fontFamily: "var(--font-heading), sans-serif",
+                      }}
+                    >
+                      {stageGate.allowed
+                        ? questions.length > 0
+                          ? `Ready · Swipe Right → for ${questions.length} Practice Card${questions.length > 1 ? "s" : ""}`
+                          : "Ready · Swipe Right → to Complete Module"
+                        : "Keep reading to unlock Swipe Right →"}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!stageGate.allowed}
+                    onClick={handleAdvanceForward}
+                    className="px-5 py-3 rounded-xl font-extrabold text-xs text-white inline-flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    style={{
+                      backgroundColor: stageGate.allowed
+                        ? "var(--accent-mastery)"
+                        : "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    {questions.length > 0
+                      ? `Continue to Practice (${questions.length})`
+                      : "Complete Module"}
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+        ) : currentQuestion ? (
+          /* ================================================================
+             STAGE 3: SEQUENTIAL GATED QUESTION CARDS (0..4 Dynamic)
+             ================================================================ */
+          <Stage3QuestionCard
+            key={currentQuestion.id}
+            question={currentQuestion}
+            questionIndex={questionIndex}
+            totalQuestions={questions.length}
+            pathTitle={path.title}
+            nodeTitle={node.microTitle}
+            existingResponse={currentQuestionResponse}
+            onSaveAbResponse={async (option) => {
+              await saveQuestionResponse({
+                questionId: currentQuestion.id,
+                questionType: "ab_misconception",
+                selectedOption: option,
+              });
+            }}
+            onSaveApplicationResponse={async (answerText) => {
+              await saveQuestionResponse({
+                questionId: currentQuestion.id,
+                questionType: "complex_application",
+                answerText,
+              });
+            }}
+            onAdvanceNext={handleAdvanceForward}
+            isFinalQuestion={questionIndex + 1 >= questions.length}
+          />
+        ) : null}
+      </div>
+
+      {/* 4. Left-Swipe GK Prerequisite Slide Card */}
+      <GkSlideCard
+        open={gkOpen}
+        nodeTitle={node.microTitle}
+        gkNotes={episode.gkNotes}
+        baselineGk={path.baselineGk}
+        onClose={() => setGkOpen(false)}
+      />
+
+      {/* 5. Slide-Out Path Progress Checklist Drawer */}
+      {checklistOpen && (
+        <div
+          onClick={() => setChecklistOpen(false)}
+          role="presentation"
+          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs cursor-pointer"
+        >
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Path Progress Checklist"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm h-full border-l p-5 overflow-y-auto flex flex-col justify-between gap-6 cursor-default"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="space-y-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2
+                    className="text-base font-extrabold"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    {path.title}
+                  </h2>
+                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                    Completed vs. Remaining Modules
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChecklistOpen(false)}
+                  className="p-2 rounded-full border cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {allPathNodes.map((item) => {
+                  const isDone =
+                    item.status === "completed" || item.status === "skipped";
+                  const isReadable =
+                    item.hasContent &&
+                    (item.status === "unlocked" ||
+                      item.status === "in_progress" ||
+                      isDone);
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={!isReadable}
+                      onClick={() => {
+                        if (isReadable) {
+                          setChecklistOpen(false);
+                          onSelectNode(item.id);
+                        }
+                      }}
+                      className="w-full text-left p-3 rounded-xl border flex items-start gap-2.5 disabled:opacity-55 cursor-pointer disabled:cursor-not-allowed"
+                      style={{
+                        backgroundColor:
+                          item.id === node.id
+                            ? "var(--bg-card)"
+                            : "transparent",
+                        borderColor:
+                          item.id === node.id
+                            ? "var(--accent-curiosity)"
+                            : "var(--border-subtle)",
+                      }}
+                    >
+                      {isDone ? (
+                        <CheckCircle2
+                          className="w-4 h-4 mt-0.5 shrink-0"
+                          style={{ color: "var(--accent-mastery)" }}
+                        />
+                      ) : item.status === "locked" ? (
+                        <Lock
+                          className="w-4 h-4 mt-0.5 shrink-0"
+                          style={{ color: "var(--text-muted)" }}
+                        />
+                      ) : (
+                        <CircleDot
+                          className="w-4 h-4 mt-0.5 shrink-0"
+                          style={{ color: "var(--accent-curiosity)" }}
+                        />
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className="text-xs font-extrabold leading-snug"
+                          style={{
+                            fontFamily: "var(--font-heading), sans-serif",
+                          }}
+                        >
+                          {item.nodeKey} · {item.microTitle}
+                        </div>
+                        <div
+                          className="text-[11px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {isDone
+                            ? item.status === "skipped"
+                              ? "Skipped (Known)"
+                              : "Completed"
+                            : item.status === "locked"
+                              ? `Needs: ${item.prerequisites.join(", ")}`
+                              : item.hasContent
+                                ? getNodeStage(item) === "questions"
+                                  ? "Practice Questions Pending"
+                                  : "Ready to Read"
+                                : "Unlocked · Needs Text in Plan"}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleClearCurrentModule()}
+              className="w-full py-2.5 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Clear &amp; Re-Paste This Module
+            </button>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/HomeHub.tsx" action="update">
+"use client";
+
+import React, { useMemo, useState } from "react";
+import { useLiveQuery } from "dexie-react-hooks";
+import {
+  BookOpen,
+  Pause,
+  Play,
+  Zap,
+  ArrowRight,
+  Sparkles,
+  ArrowLeft,
+} from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import {
+  db,
+  getNodeStage,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  findResumeCandidate,
+  pickNextLessonForPath,
+} from "@/lib/reader-engine";
+import { enqueueSyncMutations } from "@/lib/sync-client";
+import { CardDeckReader } from "@/components/CardDeckReader";
+
+interface HomeHubProps {
+  user: PublicUser;
+  onOpenPlanStudio: () => void;
+  onReaderOpenChange: (isOpen: boolean) => void;
+  onReaderChromeVisibilityChange: (visible: boolean) => void;
+}
+
+export function HomeHub({
+  user,
+  onOpenPlanStudio,
+  onReaderOpenChange,
+  onReaderChromeVisibilityChange,
+}: HomeHubProps) {
+  const [openedPathId, setOpenedPathId] = useState<string | null>(null);
+  const [explicitNodeId, setExplicitNodeId] = useState<string | null>(null);
+
+  const paths = useLiveQuery(
+    () => db.paths.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalPath[]
+  );
+
+  const nodes = useLiveQuery(
+    () => db.conceptNodes.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalConceptNode[]
+  );
+
+  const activePaths = useMemo(
+    () =>
+      paths
+        .filter((p) => !p.isPaused)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [paths]
+  );
+
+  const pausedPaths = useMemo(
+    () =>
+      paths
+        .filter((p) => p.isPaused)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [paths]
+  );
+
+  const resumeCandidate = useMemo(
+    () => findResumeCandidate(paths, nodes),
+    [paths, nodes]
+  );
+
+  const openedPath = useMemo(
+    () => paths.find((p) => p.id === openedPathId) ?? null,
+    [paths, openedPathId]
+  );
+
+  const openedPathNodes = useMemo(
+    () => nodes.filter((n) => n.pathId === openedPathId),
+    [nodes, openedPathId]
+  );
+
+  const lessonSelection = useMemo(() => {
+    if (!openedPath) return null;
+    return pickNextLessonForPath(
+      openedPathNodes,
+      explicitNodeId ?? openedPath.lastActiveNodeId
+    );
+  }, [openedPath, openedPathNodes, explicitNodeId]);
+
+  const activeEpisode = useLiveQuery(
+    async () =>
+      lessonSelection?.primary
+        ? ((await db.episodes.get(lessonSelection.primary.id)) ?? null)
+        : null,
+    [lessonSelection?.primary?.id],
+    null as LocalEpisode | null
+  );
+
+  function openPathReader(pathId: string, preferredNodeId?: string | null) {
+    setOpenedPathId(pathId);
+    setExplicitNodeId(preferredNodeId ?? null);
+    onReaderOpenChange(true);
+  }
+
+  function closePathReader() {
+    setOpenedPathId(null);
+    setExplicitNodeId(null);
+    onReaderOpenChange(false);
+    onReaderChromeVisibilityChange(true);
+  }
+
+  async function handleTogglePause(path: LocalPath, e: React.MouseEvent) {
+    e.stopPropagation();
+    const now = new Date().toISOString();
+    const updated: LocalPath = {
+      ...path,
+      isPaused: !path.isPaused,
+      updatedAt: now,
+    };
+    await db.paths.put(updated);
+    await enqueueSyncMutations([
+      {
+        entityType: "path",
+        entityId: updated.id,
+        action: "upsert",
+        payload: updated,
+        updatedAt: now,
+      },
+    ]);
+  }
+
+  if (openedPath && lessonSelection) {
+    if (!lessonSelection.primary) {
+      const allDone =
+        openedPathNodes.length > 0 &&
+        openedPathNodes.every(
+          (n) => n.status === "completed" || n.status === "skipped"
+        );
+
+      return (
+        <div className="max-w-xl mx-auto px-5 pt-8 space-y-5">
+          <button
+            type="button"
+            onClick={closePathReader}
+            className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Home
+          </button>
+
+          <div
+            className="rounded-2xl border p-7 text-center space-y-4"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <Sparkles
+              className="w-8 h-8 mx-auto"
+              style={{
+                color: allDone
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            />
+            <h2
+              className="text-xl font-extrabold"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              {allDone
+                ? `You Mastered "${openedPath.title}"!`
+                : `${lessonSelection.unlockedNeedsContentCount} Unlocked Module(s) Need Text`}
+            </h2>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              {allDone
+                ? "Every node in this prerequisite DAG has been completed."
+                : "Copy the next 3-Module Batch Prompt in Plan Studio and paste your Web LLM's output to continue."}
+            </p>
+            {!allDone && (
+              <button
+                type="button"
+                onClick={() => {
+                  closePathReader();
+                  onOpenPlanStudio();
+                }}
+                className="px-5 py-3 rounded-xl font-bold text-sm text-white inline-flex items-center gap-2 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Generate Next 3 Modules in Plan &rarr;
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (!activeEpisode) {
+      return <div className="min-h-dvh" />;
+    }
+
+    return (
+      <CardDeckReader
+        key={lessonSelection.primary.id}
+        userId={user.id}
+        path={openedPath}
+        node={lessonSelection.primary}
+        episode={activeEpisode}
+        allPathNodes={openedPathNodes}
+        unlockedReadySiblings={lessonSelection.unlockedReadySiblings}
+        onSelectNode={(nextId) => setExplicitNodeId(nextId)}
+        onBackToHome={closePathReader}
+        onGoToPlanForRefuel={() => {
+          closePathReader();
+          onOpenPlanStudio();
+        }}
+        onChromeVisibilityChange={onReaderChromeVisibilityChange}
+      />
+    );
+  }
+
+  if (paths.length === 0) {
+    return (
+      <section
+        className="rounded-2xl border p-7 text-center space-y-4"
+        style={{
+          backgroundColor: "var(--bg-card)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <BookOpen
+          className="w-8 h-8 mx-auto"
+          style={{ color: "var(--accent-curiosity)" }}
+        />
+        <div className="max-w-md mx-auto space-y-1.5">
+          <h2
+            className="text-xl font-extrabold"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            Welcome, @{user.username}
+          </h2>
+          <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+            Your Active Learning Paths live here on top, while Paused Paths sink
+            to the bottom. Architect your first technical Path in Plan Studio!
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenPlanStudio}
+          className="px-5 py-2.5 rounded-xl font-bold text-sm text-white cursor-pointer"
+          style={{
+            backgroundColor: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          Open Plan Studio &rarr;
+        </button>
+      </section>
+    );
+  }
+
+  function renderPathCard(path: LocalPath) {
+    const pNodes = nodes.filter((n) => n.pathId === path.id);
+    const total = pNodes.length || 1;
+    const done = pNodes.filter(
+      (n) => n.status === "completed" || n.status === "skipped"
+    ).length;
+    const readyCount = pNodes.filter(
+      (n) =>
+        (n.status === "unlocked" || n.status === "in_progress") && n.hasContent
+    ).length;
+    const pendingQuestionsCount = pNodes.filter(
+      (n) =>
+        n.status === "in_progress" &&
+        n.hasContent &&
+        getNodeStage(n) === "questions"
+    ).length;
+    const pct = Math.round((done / total) * 100);
+
+    return (
+      <div
+        key={path.id}
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          if (!path.isPaused) {
+            openPathReader(path.id);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !path.isPaused) {
+            openPathReader(path.id);
+          }
+        }}
+        className={`rounded-2xl border p-5 transition-all space-y-3.5 ${
+          path.isPaused
+            ? "opacity-65 cursor-default"
+            : "cursor-pointer hover:shadow-xs"
+        }`}
+        style={{
+          backgroundColor: "var(--bg-card)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h3
+              className="text-base font-extrabold leading-snug"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              {path.title}
+            </h3>
+            <p
+              className="text-xs line-clamp-1"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {path.targetOutcome}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => void handleTogglePause(path, e)}
+            title={path.isPaused ? "Resume Path" : "Pause Path"}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold shrink-0 cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+              color: path.isPaused
+                ? "var(--accent-mastery)"
+                : "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {path.isPaused ? (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                Resume
+              </>
+            ) : (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                Pause
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <div
+            className="h-2 w-full rounded-full overflow-hidden"
+            style={{ backgroundColor: "var(--bg-canvas)" }}
+          >
+            <div
+              className="h-full rounded-full transition-all"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: "var(--accent-mastery)",
+              }}
+            />
+          </div>
+
+          <div
+            className="flex items-center justify-between text-xs font-bold"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            <span style={{ color: "var(--text-muted)" }}>
+              {done}/{pNodes.length} Mastered ({pct}%)
+            </span>
+
+            {!path.isPaused && (
+              <span
+                style={{
+                  color:
+                    pendingQuestionsCount > 0
+                      ? "var(--accent-curiosity)"
+                      : readyCount > 0
+                        ? "var(--accent-mastery)"
+                        : "var(--accent-curiosity)",
+                }}
+              >
+                {pendingQuestionsCount > 0
+                  ? `${pendingQuestionsCount} Practice Queued`
+                  : readyCount > 0
+                    ? `${readyCount} Ready`
+                    : "Refuel in Plan →"}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-7">
+      {resumeCandidate && (
+        <button
+          type="button"
+          onClick={() =>
+            openPathReader(resumeCandidate.path.id, resumeCandidate.node.id)
+          }
+          className="w-full rounded-2xl border p-4 flex items-center justify-between gap-3 text-left cursor-pointer transition-all hover:shadow-xs"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--accent-curiosity)",
+          }}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+              style={{ backgroundColor: "var(--bg-canvas)" }}
+            >
+              <Zap
+                className="w-4 h-4"
+                style={{ color: "var(--accent-curiosity)" }}
+              />
+            </div>
+            <div className="min-w-0">
+              <div
+                className="text-[11px] font-extrabold uppercase tracking-wider"
+                style={{
+                  color: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Resume · {resumeCandidate.stageLabel}
+              </div>
+              <div
+                className="text-sm font-bold truncate"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                {resumeCandidate.node.microTitle}
+              </div>
+            </div>
+          </div>
+          <ArrowRight
+            className="w-4 h-4 shrink-0"
+            style={{ color: "var(--accent-curiosity)" }}
+          />
+        </button>
+      )}
+
+      <section className="space-y-3">
+        <h2
+          className="text-xs font-extrabold uppercase tracking-wider"
+          style={{
+            color: "var(--text-muted)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          Active Learning Paths ({activePaths.length})
+        </h2>
+
+        {activePaths.length === 0 ? (
+          <div
+            className="rounded-2xl border p-5 text-sm"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+            }}
+          >
+            All your paths are currently paused below. Resume one or add a new
+            Path in Plan Studio.
+          </div>
+        ) : (
+          <div className="space-y-3">{activePaths.map(renderPathCard)}</div>
+        )}
+      </section>
+
+      {pausedPaths.length > 0 && (
+        <section className="space-y-3 pt-2">
+          <h2
+            className="text-xs font-extrabold uppercase tracking-wider"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Paused Paths · Excluded from Feed ({pausedPaths.length})
+          </h2>
+          <div className="space-y-3">{pausedPaths.map(renderPathCard)}</div>
+        </section>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/AppShell.tsx" action="update">
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { SlidersHorizontal, RefreshCw } from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import type { ReaderSettings } from "@/lib/db";
+import {
+  DEFAULT_READER_SETTINGS,
+  applyReaderSettingsToDOM,
+  clearLocalUserWorkspace,
+  computeNextNavVisibility,
+  loadOrCreateReaderSettings,
+  readCachedUser,
+  saveReaderSettings,
+  writeCachedUser,
+} from "@/lib/preferences";
+import { syncWorkspaceNow } from "@/lib/sync-client";
+import { IntroAuthScreen } from "@/components/IntroAuthScreen";
+import { BottomNavBar } from "@/components/BottomNavBar";
+import { PreferencesDrawer } from "@/components/PreferencesDrawer";
+import { PlanStudio } from "@/components/PlanStudio";
+import { HomeHub } from "@/components/HomeHub";
+import { FeedStream } from "@/components/FeedStream";
+
+export function AppShell() {
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [bootStatus, setBootStatus] = useState<"checking" | "ready">(
+    "checking"
+  );
+  const [settings, setSettings] = useState<ReaderSettings>(
+    DEFAULT_READER_SETTINGS
+  );
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [navVisible, setNavVisible] = useState(true);
+  const [deckChromeVisible, setDeckChromeVisible] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [homeReaderImmersed, setHomeReaderImmersed] = useState(false);
+
+  const prevScrollYRef = useRef(0);
+  const directionAnchorYRef = useRef(0);
+  const lastDirectionRef = useRef<"up" | "down" | null>(null);
+
+  const triggerCloudSync = useCallback(async () => {
+    setSyncing(true);
+    try {
+      await syncWorkspaceNow();
+    } finally {
+      setSyncing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function initialize() {
+      const localPrefs = await loadOrCreateReaderSettings();
+      if (mounted) {
+        setSettings(localPrefs);
+        applyReaderSettingsToDOM(localPrefs);
+      }
+
+      const cached = readCachedUser();
+      if (cached && mounted) {
+        setUser(cached);
+        setBootStatus("ready");
+      }
+
+      try {
+        const res = await fetch("/api/auth/me", { method: "GET" });
+        if (res.status === 401) {
+          await clearLocalUserWorkspace();
+          if (mounted) {
+            setUser(null);
+            setBootStatus("ready");
+          }
+          return;
+        }
+
+        if (res.ok) {
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            user?: PublicUser;
+          };
+          if (data.authenticated && data.user && mounted) {
+            writeCachedUser(data.user);
+            setUser(data.user);
+            void triggerCloudSync();
+          }
+        }
+      } catch {
+        // Offline launch: local-first Dexie data remains instantly accessible
+      } finally {
+        if (mounted) {
+          setBootStatus("ready");
+        }
+      }
+    }
+
+    void initialize();
+    return () => {
+      mounted = false;
+    };
+  }, [triggerCloudSync]);
+
+  useEffect(() => {
+    if (!user) return;
+    function handleOnline() {
+      void triggerCloudSync();
+    }
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [user, triggerCloudSync]);
+
+  useEffect(() => {
+    if (homeReaderImmersed) return;
+
+    function onScroll() {
+      const currentY = Math.max(0, window.scrollY);
+      const maxScroll = Math.max(
+        0,
+        document.documentElement.scrollHeight - window.innerHeight
+      );
+      const frameDelta = currentY - prevScrollYRef.current;
+
+      if (frameDelta > 0 && lastDirectionRef.current !== "down") {
+        lastDirectionRef.current = "down";
+        directionAnchorYRef.current = prevScrollYRef.current;
+      } else if (frameDelta < 0 && lastDirectionRef.current !== "up") {
+        lastDirectionRef.current = "up";
+        directionAnchorYRef.current = prevScrollYRef.current;
+      }
+      prevScrollYRef.current = currentY;
+
+      setNavVisible((prevVisible) =>
+        computeNextNavVisibility({
+          previousScrollY: directionAnchorYRef.current,
+          currentScrollY: currentY,
+          currentlyVisible: prevVisible,
+          maxScrollY: maxScroll,
+        })
+      );
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [homeReaderImmersed]);
+
+  async function handleSelectTab(tab: ReaderSettings["lastTab"]) {
+    setNavVisible(true);
+    setHomeReaderImmersed(false);
+    setDeckChromeVisible(false);
+    prevScrollYRef.current = 0;
+    directionAnchorYRef.current = 0;
+    lastDirectionRef.current = null;
+    const updated = await saveReaderSettings({ lastTab: tab });
+    setSettings(updated);
+  }
+
+  async function handleUpdateSettings(
+    partial: Partial<Omit<ReaderSettings, "id">>
+  ) {
+    const updated = await saveReaderSettings(partial);
+    setSettings(updated);
+  }
+
+  function handleAuthenticated(authedUser: PublicUser) {
+    writeCachedUser(authedUser);
+    setUser(authedUser);
+    void triggerCloudSync();
+  }
+
+  async function handleLogout() {
+    setPrefsOpen(false);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore offline network error during logout
+    }
+    await clearLocalUserWorkspace();
+    setUser(null);
+  }
+
+  if (bootStatus === "checking" && !user) {
+    return <div className="min-h-dvh" />;
+  }
+
+  if (!user) {
+    return <IntroAuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  const isImmersiveSurface =
+    (settings.lastTab === "home" && homeReaderImmersed) ||
+    settings.lastTab === "feed";
+  const containerMaxWidth =
+    settings.lastTab === "plan" ? "max-w-5xl" : "max-w-2xl";
+  const effectiveBottomNavVisible = homeReaderImmersed
+    ? deckChromeVisible
+    : navVisible;
+
+  return (
+    <div
+      className={`min-h-dvh flex flex-col ${homeReaderImmersed ? "pb-0" : "pb-24"}`}
+    >
+      {!(settings.lastTab === "home" && homeReaderImmersed) && (
+        <header
+          className={`sticky top-0 z-30 border-b backdrop-blur-md px-5 py-3.5 flex items-center justify-between transition-transform duration-300 ${
+            settings.lastTab === "feed" && !navVisible
+              ? "-translate-y-full"
+              : "translate-y-0"
+          }`}
+          style={{
+            backgroundColor:
+              "color-mix(in srgb, var(--bg-canvas) 88%, transparent)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="flex items-center gap-2.5">
+            <span
+              className="text-lg font-extrabold tracking-tight"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              ScrollNovel
+            </span>
+            <span
+              className="text-xs px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider border"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {settings.lastTab}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void triggerCloudSync()}
+              title="Sync with Cloud"
+              className="p-2 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                color: syncing
+                  ? "var(--accent-curiosity)"
+                  : "var(--accent-mastery)",
+              }}
+            >
+              <RefreshCw
+                className={`w-4 h-4 ${syncing ? "animate-spin" : ""}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPrefsOpen(true)}
+              aria-label="Open Reader Preferences"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Reader
+            </button>
+          </div>
+        </header>
+      )}
+
+      <main
+        className={
+          isImmersiveSurface
+            ? "flex-1 w-full"
+            : `flex-1 w-full ${containerMaxWidth} mx-auto px-5 pt-6`
+        }
+      >
+        {settings.lastTab === "plan" && <PlanStudio user={user} />}
+
+        {settings.lastTab === "home" && (
+          <HomeHub
+            user={user}
+            onOpenPlanStudio={() => void handleSelectTab("plan")}
+            onReaderOpenChange={setHomeReaderImmersed}
+            onReaderChromeVisibilityChange={setDeckChromeVisible}
+          />
+        )}
+
+        {settings.lastTab === "feed" && (
+          <FeedStream
+            user={user}
+            onOpenPlanStudio={() => void handleSelectTab("plan")}
+          />
+        )}
+      </main>
+
+      <PreferencesDrawer
+        open={prefsOpen}
+        onClose={() => setPrefsOpen(false)}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        user={user}
+        onLogout={handleLogout}
+      />
+
+      <BottomNavBar
+        activeTab={settings.lastTab}
+        onSelectTab={handleSelectTab}
+        visible={effectiveBottomNavVisible}
+      />
+    </div>
+  );
+}
+</file>
+
+<file path="tests/card-deck.test.ts" action="create">
+import { describe, it, expect } from "vitest";
+import type { LocalConceptNode } from "@/lib/db";
+import {
+  canAdvanceFromCardStage,
+  classifyGestureAxis,
+  computeNextStageTransition,
+  evaluateHorizontalSwipeCommit,
+  evaluatePullToRevealChrome,
+} from "@/lib/card-deck-engine";
+import { pickNextLessonForPath } from "@/lib/reader-engine";
+
+describe("Milestone 8 — Axis-Locked Swipe Physics & Stage 2/3 Gates (Plan 08 TEST-1)", () => {
+  it("EC-1: locks vertical scrolling at 12px and requires >=20px with >1.8x ratio for horizontal swipe", () => {
+    // Vertical scroll with slight diagonal thumb drift -> locked vertical
+    expect(
+      classifyGestureAxis({ dx: 9, dy: 14, currentAxis: "undecided" })
+    ).toBe("vertical");
+
+    // Once locked vertical, stays vertical even if finger drifts sideways later
+    expect(
+      classifyGestureAxis({ dx: 95, dy: 20, currentAxis: "vertical" })
+    ).toBe("vertical");
+
+    // Deliberate crisp horizontal swipe -> horizontal
+    expect(
+      classifyGestureAxis({ dx: 28, dy: 8, currentAxis: "undecided" })
+    ).toBe("horizontal");
+
+    // Swipe right commits advance when allowed, or blocked_right when gated
+    expect(
+      evaluateHorizontalSwipeCommit({
+        dx: 92,
+        elapsedMs: 250,
+        canSwipeRight: true,
+        canSwipeLeftForGk: true,
+      })
+    ).toBe("advance");
+
+    expect(
+      evaluateHorizontalSwipeCommit({
+        dx: 92,
+        elapsedMs: 250,
+        canSwipeRight: false,
+        canSwipeLeftForGk: true,
+      })
+    ).toBe("blocked_right");
+
+    // Swipe left opens GK card
+    expect(
+      evaluateHorizontalSwipeCommit({
+        dx: -90,
+        elapsedMs: 240,
+        canSwipeRight: true,
+        canSwipeLeftForGk: true,
+      })
+    ).toBe("open_gk");
+  });
+
+  it("UC-3 & UC-4: enforces 85% scroll gate on Stage 2 and strict answer lock on Stage 3", () => {
+    // Stage 1 always allows advancing
+    expect(
+      canAdvanceFromCardStage({
+        stage: "hook",
+        scrollRatio: 0,
+        maxScrollY: 0,
+        isCurrentQuestionAnswered: false,
+      }).allowed
+    ).toBe(true);
+
+    // Stage 2 blocked mid-read (50%), unlocked at bottom 15% (>=85%) or short non-scrolling cards
+    expect(
+      canAdvanceFromCardStage({
+        stage: "content",
+        scrollRatio: 0.5,
+        maxScrollY: 1200,
+        isCurrentQuestionAnswered: false,
+      }).allowed
+    ).toBe(false);
+
+    expect(
+      canAdvanceFromCardStage({
+        stage: "content",
+        scrollRatio: 0.86,
+        maxScrollY: 1200,
+        isCurrentQuestionAnswered: false,
+      }).allowed
+    ).toBe(true);
+
+    // Stage 3 blocked until answered, unlocked immediately after answering
+    expect(
+      canAdvanceFromCardStage({
+        stage: "questions",
+        scrollRatio: 0,
+        maxScrollY: 0,
+        isCurrentQuestionAnswered: false,
+      }).allowed
+    ).toBe(false);
+
+    expect(
+      canAdvanceFromCardStage({
+        stage: "questions",
+        scrollRatio: 0,
+        maxScrollY: 0,
+        isCurrentQuestionAnswered: true,
+      }).allowed
+    ).toBe(true);
+  });
+
+  it("UC-4 & EC-2: steps sequentially through 0..4 dynamic questions and completes immediately when 0 questions exist", () => {
+    // 0 questions -> Stage 2 swipe completes node immediately
+    const zeroQ = computeNextStageTransition({
+      currentStage: "content",
+      currentQuestionIndex: 0,
+      totalQuestions: 0,
+    });
+    expect(zeroQ.completesNode).toBe(true);
+
+    // 2 questions -> content -> q0 -> q1 -> completesNode
+    const enterQ = computeNextStageTransition({
+      currentStage: "content",
+      currentQuestionIndex: 0,
+      totalQuestions: 2,
+    });
+    expect(enterQ).toEqual({
+      nextStage: "questions",
+      nextQuestionIndex: 0,
+      completesNode: false,
+      queuesQuestionsForHome: false,
+    });
+
+    const nextQ = computeNextStageTransition({
+      currentStage: "questions",
+      currentQuestionIndex: 0,
+      totalQuestions: 2,
+    });
+    expect(nextQ).toEqual({
+      nextStage: "questions",
+      nextQuestionIndex: 1,
+      completesNode: false,
+      queuesQuestionsForHome: false,
+    });
+
+    const finalQ = computeNextStageTransition({
+      currentStage: "questions",
+      currentQuestionIndex: 1,
+      totalQuestions: 2,
+    });
+    expect(finalQ.completesNode).toBe(true);
+  });
+
+  it("UC-1 & UC-2: prioritizes pending Stage 3 questions in Home and reveals Zero-Chrome bars on pull-down/wheel-up", () => {
+    const now = "2026-12-13T11:00:00.000Z";
+    const nodes: LocalConceptNode[] = [
+      {
+        id: "n-fresh",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Fresh Root",
+        coreConcept: "C1",
+        intrigueQuestion: "Q1?",
+        prerequisites: [],
+        status: "unlocked",
+        hasContent: true,
+        currentStage: "hook",
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "n-from-feed",
+        nodeKey: "ep_02",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Read in Feed (Pending Practice)",
+        coreConcept: "C2",
+        intrigueQuestion: "Q2?",
+        prerequisites: [],
+        status: "in_progress",
+        hasContent: true,
+        currentStage: "questions",
+        currentQuestionIndex: 0,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ];
+
+    const pick = pickNextLessonForPath(nodes);
+    expect(pick.primary?.id).toBe("n-from-feed");
+
+    // Zero-Chrome pull-down & wheel-up reveal at top of card
+    expect(
+      evaluatePullToRevealChrome({
+        scrollTop: 0,
+        pullDeltaY: 48,
+        currentlyVisible: false,
+      })
+    ).toBe(true);
+
+    expect(
+      evaluatePullToRevealChrome({
+        scrollTop: 0,
+        wheelDeltaY: -24,
+        currentlyVisible: false,
+      })
+    ).toBe(true);
+
+    expect(
+      evaluatePullToRevealChrome({
+        scrollTop: 0,
+        pullDeltaY: -30,
+        currentlyVisible: true,
+      })
+    ).toBe(false);
+  });
+});
+</file>
+
+<command cwd="." reason="TEST-1: Run full Vitest suite including Milestone 8 Card Deck physics, gates, and resume tests">
+npm test
+</command>
+
+<command cwd="." reason="TEST-2: Verify strict TypeScript, ESLint, and Next.js 16.5 production build">
+npx tsc --noEmit && npm run lint && npm run build
+</command>
+
+<request_files>
+  <path>plans/08-tactile-card-deck-and-home-questions.md</path>
+  <path>plans/09-amber-likes-vault-and-feed-deck.md</path>
+</request_files>
+
+<patch_complete />

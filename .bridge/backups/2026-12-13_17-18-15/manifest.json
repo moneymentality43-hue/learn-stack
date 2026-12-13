@@ -1,0 +1,67 @@
+{
+  "runId": "2026-12-13_17-18-15",
+  "timestamp": "2026-12-13T11:48:16.809Z",
+  "summary": "1. Update Stage 1 Blueprint, Stage 2 Episode, Liked Taste, and Stage 3 Feedback prompts (lib/llm-pipeline.ts, lib/likes-engine.ts, components/Stage3QuestionCard.tsx) to be 100% domain-general and auto-calibrated directly from TARGET LEARNING OUTCOME, persisting calibratedPersona on LocalPath (lib/db.ts, components/PlanStudio.tsx).\n2. Fix SVG diagram skip-rank node slicing and arrowhead label overlaps in lib/visual-layout.ts and components/visuals/ArchitectureFlowPlayer.tsx using Dagre multi-rank waypoints, unique useId() markers, and pill-backed labels.\n3. Upgrade components/TranceReader.tsx to render clean inline/block LaTeX math & chemical notation ($...$, subscripts, superscripts, Greek symbols) and `code` chips alongside **bold**.\n4. Update Vitest suites (tests/visual-dsl-and-parser.test.ts, tests/visual-players-and-math.test.ts) to verify auto-calibrated prompts, calibratedPersona parsing, LaTeX formatting, and non-overlapping skip-rank routing.",
+  "entries": [
+    {
+      "path": "lib/db.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/db.ts"
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "lib/likes-engine.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/likes-engine.ts"
+    },
+    {
+      "path": "lib/visual-layout.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/visual-layout.ts"
+    },
+    {
+      "path": "components/visuals/ArchitectureFlowPlayer.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/visuals/ArchitectureFlowPlayer.tsx"
+    },
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/TranceReader.tsx"
+    },
+    {
+      "path": "components/Stage3QuestionCard.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/Stage3QuestionCard.tsx"
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/PlanStudio.tsx"
+    },
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-dsl-and-parser.test.ts"
+    },
+    {
+      "path": "tests/visual-players-and-math.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-players-and-math.test.ts"
+    }
+  ]
+}

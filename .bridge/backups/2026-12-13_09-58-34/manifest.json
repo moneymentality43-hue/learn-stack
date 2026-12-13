@@ -1,0 +1,67 @@
+{
+  "runId": "2026-12-13_09-58-34",
+  "timestamp": "2026-12-13T04:28:35.622Z",
+  "summary": "1. Reframe Stage 1 & Stage 2 LLM prompts in lib/llm-pipeline.ts from fictional light-novel storytelling to a neutral, rigorous Principal Engineer / Industry Expert persona using concept-accurate titles, logical first-principles curiosity questions, and real-world production pitfalls.\n2. Fix the 500ms scroll-pause upward jump in components/TranceReader.tsx by locking initial paragraph scrollIntoView restoration to run strictly once per node.id via initialRestoreDoneRef, and add cumulative 36px upward hysteresis so touch lift-off never pops open the header/footer.\n3. Ensure Dexie version(3) userId indexes in lib/db.ts and update UI labels and Vitest tests.",
+  "entries": [
+    {
+      "path": "lib/db.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/db.ts"
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "lib/preferences.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/preferences.ts"
+    },
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/TranceReader.tsx"
+    },
+    {
+      "path": "components/FeedStream.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/FeedStream.tsx"
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/PlanStudio.tsx"
+    },
+    {
+      "path": "components/AppShell.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/AppShell.tsx"
+    },
+    {
+      "path": "tests/foundation.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/foundation.test.ts"
+    },
+    {
+      "path": "tests/auth-and-shell.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/auth-and-shell.test.ts"
+    },
+    {
+      "path": "tests/plan-studio.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/plan-studio.test.ts"
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "runId": "2026-12-13_15-16-37",
+  "timestamp": "2026-12-13T09:46:38.188Z",
+  "summary": "Add missing Milestone 10 visual schema/parser files (lib/visual-schema.ts, lib/db.ts, lib/reader-engine.ts, lib/llm-pipeline.ts) and implement Milestone 12 (Plan 12):\n1. Add buildStage2RenderItems() and visual_diagram Taste Prompt formatting in lib/likes-engine.ts.\n2. Wire MiniDagContextStrip (Stage 1), inline VisualRenderer + LikeableBlock (Stage 2), and data-no-card-swipe touch isolation into CardDeckReader.tsx and FeedStream.tsx.\n3. Update PlanStudio.tsx for 2-module visual batches, fix test assertion in tests/visual-dsl-and-parser.test.ts, and add tests/visual-integration-and-likes.test.ts.",
+  "entries": [
+    {
+      "path": "lib/db.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/db.ts"
+    },
+    {
+      "path": "lib/visual-schema.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/reader-engine.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/reader-engine.ts"
+    },
+    {
+      "path": "lib/likes-engine.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/likes-engine.ts"
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "components/CardDeckReader.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/CardDeckReader.tsx"
+    },
+    {
+      "path": "components/FeedStream.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/FeedStream.tsx"
+    },
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-dsl-and-parser.test.ts"
+    },
+    {
+      "path": "tests/visual-integration-and-likes.test.ts",
+      "action": "create",
+      "existedBefore": false
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "runId": "2026-12-12_23-21-23",
+  "timestamp": "2026-12-12T17:51:26.146Z",
+  "summary": "Fix RefreshCw icon import in AppShell.tsx and Prisma.JsonNull typing in lib/prisma-sync-store.ts, and implement Milestone 5 (Plan 05 Home Hub & Light-Novel Trance Reader): add pure reader engine with DAG tie-breaker, anti-Bionic bold sanitizer, ### heading block parser, and 45s-dwell/90%-scroll guard (lib/reader-engine.ts), build TranceReader with 3-segment 2px progress bar, collapsible gkNotes, Twist callout, Dual Completion Engine, and Slide-Out Checklist Menu (components/TranceReader.tsx), build HomeHub with Resume Last Read pill, Active vs. Paused Paths, and 0-Ready Refuel fallback (components/HomeHub.tsx), wire into AppShell, and add Vitest suite (tests/home-and-reader.test.ts).",
+  "entries": [
+    {
+      "path": "lib/prisma-sync-store.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/prisma-sync-store.ts"
+    },
+    {
+      "path": "lib/reader-engine.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/HomeHub.tsx",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/AppShell.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/AppShell.tsx"
+    },
+    {
+      "path": "tests/home-and-reader.test.ts",
+      "action": "create",
+      "existedBefore": false
+    }
+  ]
+}

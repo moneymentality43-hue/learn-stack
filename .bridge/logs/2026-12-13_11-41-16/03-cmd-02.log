@@ -1,0 +1,59 @@
+Command   : npx tsc --noEmit && npm run lint && npm run build
+CWD       : .
+Reason    : TEST-2: Verify strict TypeScript, ESLint, and Next.js 16.5 production build
+Status    : executed
+Exit Code : 0
+Timed Out : false
+Duration  : 13232 ms
+------------------------------------------------------------
+
+> scroll-novel-learn@0.1.0 lint
+> eslint
+
+
+> scroll-novel-learn@0.1.0 build
+> prisma generate && next build
+
+Environment variables loaded from .env
+Prisma schema loaded from prisma\schema.prisma
+
+✔ Generated Prisma Client (v6.19.3) to .\node_modules\@prisma\client in 288ms
+
+Start by importing your Prisma Client (See: https://pris.ly/d/importing-client)
+
+Tip: Need your database queries to be 1000x faster? Accelerate offers you that and more: https://pris.ly/tip-2-accelerate
+
+[1m[38;2;173;127;168m▲ Next.js 16.5.1[39m[22m (Turbopack)
+- Environments: .env
+[32m[1m✓[22m[39m Running next.config.ts took 44ms
+- Cache Components enabled
+- Partial Prefetching enabled
+- Experiments (use with caution):
+  [1m✓[22m agentFeedback
+
+[37m[1m [22m[39m Creating an optimized production build ...
+[32m[1m✓[22m[39m Compiled successfully in 715ms
+[37m[1m [22m[39m Running TypeScript ...
+[37m[1m [22m[39m Finished TypeScript in 2.1s ...
+[37m[1m [22m[39m Collecting page data using 7 workers ...
+[37m[1m [22m[39m Generating static pages using 7 workers (0/10) ...
+[37m[1m [22m[39m Generating static pages using 7 workers (2/10) 
+[37m[1m [22m[39m Generating static pages using 7 workers (4/10) 
+[37m[1m [22m[39m Generating static pages using 7 workers (7/10) 
+[32m[1m✓[22m[39m Generating static pages using 7 workers (10/10) in 250ms
+[37m[1m [22m[39m Finalizing page optimization ...
+
+[4mRoute (app)[24m
+┌ ○ /
+├ ○ /_not-found
+├ ƒ /api/auth/login
+├ ƒ /api/auth/logout
+├ ƒ /api/auth/me
+├ ƒ /api/auth/signup
+├ ƒ /api/sync
+└ ○ /manifest.webmanifest
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

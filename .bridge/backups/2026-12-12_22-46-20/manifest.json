@@ -1,0 +1,51 @@
+{
+  "runId": "2026-12-12_22-46-20",
+  "timestamp": "2026-12-12T17:16:23.099Z",
+  "summary": "Exclude .bridge/ backup directory from Vitest, TypeScript, and ESLint so backup snapshots never pollute test runs, and implement Milestone 3 (Plan 03): add Stage 1 JSON Blueprint & Stage 2 3-Chapter Delimiter prompt builders and Kahn cycle-checked parsers (lib/llm-pipeline.ts), lazy-loaded React Flow + Dagre interactive prerequisite graph (components/DagGraphCanvas.tsx), full PlanStudio UI (Add Path modal, 3-Node Batch Prompt copier, Delimiter Paste Drawer, Node Inspector with Mark Known/Skip & Clear/Re-Paste), wire PlanStudio into AppShell, and add comprehensive Vitest parser & DAG tests (tests/plan-studio.test.ts).",
+  "entries": [
+    {
+      "path": "vitest.config.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/vitest.config.ts"
+    },
+    {
+      "path": "tsconfig.json",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tsconfig.json"
+    },
+    {
+      "path": "eslint.config.mjs",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/eslint.config.mjs"
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/DagGraphCanvas.tsx",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/AppShell.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/AppShell.tsx"
+    },
+    {
+      "path": "tests/plan-studio.test.ts",
+      "action": "create",
+      "existedBefore": false
+    }
+  ]
+}

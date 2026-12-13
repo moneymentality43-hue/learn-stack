@@ -1,0 +1,34 @@
+Command   : npm test && npx tsc --noEmit && npm run lint
+CWD       : .
+Reason    : Run full Vitest suite, TypeScript check, and ESLint verification
+Status    : executed
+Exit Code : 0
+Timed Out : false
+Duration  : 19232 ms
+------------------------------------------------------------
+
+> scroll-novel-learn@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/personal/scroll-novel-learn[39m
+
+ [32m✓[39m tests/plan-studio.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+ [32m✓[39m tests/home-and-reader.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+ [32m✓[39m tests/feed-stream.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 46[2mms[22m[39m
+ [32m✓[39m tests/sync-engine.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 26[2mms[22m[39m
+ [32m✓[39m tests/foundation.test.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 975[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 1 — Custom JWT & Password Security (lib/auth.ts)[2m > [22mUC-2: hashes passwords securely and verifies matching vs non-matching inputs [33m 945[2mms[22m[39m
+ [32m✓[39m tests/auth-and-shell.test.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 1578[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)[2m > [22mUC-1 & EC-1: normalizes username/email to lowercase, sets httpOnly cookie, and rejects duplicates with 409 [33m 326[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)[2m > [22mUC-1, UC-2 & EC-2: allows login via username OR email, rejects bad password, verifies /me, and clears cookie on logout [33m 1249[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m6 passed[39m[22m[90m (6)[39m
+[2m      Tests [22m [1m[32m20 passed[39m[22m[90m (20)[39m
+[2m   Start at [22m 09:58:38
+[2m   Duration [22m 2.60s[2m (transform 599ms, setup 0ms, collect 1.71s, tests 2.64s, environment 1ms, prepare 812ms)[22m
+
+
+> scroll-novel-learn@0.1.0 lint
+> eslint
+

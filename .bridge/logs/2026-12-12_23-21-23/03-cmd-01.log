@@ -1,0 +1,28 @@
+Command   : npm test
+CWD       : .
+Reason    : TEST-1: Run full Vitest suite across Milestones 1 through 5
+Status    : executed
+Exit Code : 0
+Timed Out : false
+Duration  : 2904 ms
+------------------------------------------------------------
+
+> scroll-novel-learn@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/personal/scroll-novel-learn[39m
+
+ [32m✓[39m tests/home-and-reader.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+ [32m✓[39m tests/plan-studio.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m tests/sync-engine.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+ [32m✓[39m tests/foundation.test.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 660[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 1 — Custom JWT & Password Security (lib/auth.ts)[2m > [22mUC-2: hashes passwords securely and verifies matching vs non-matching inputs [33m 639[2mms[22m[39m
+ [32m✓[39m tests/auth-and-shell.test.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 1125[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)[2m > [22mUC-1, UC-2 & EC-2: allows login via username OR email, rejects bad password, verifies /me, and clears cookie on logout [33m 889[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m5 passed[39m[22m[90m (5)[39m
+[2m      Tests [22m [1m[32m18 passed[39m[22m[90m (18)[39m
+[2m   Start at [22m 23:21:31
+[2m   Duration [22m 1.72s[2m (transform 209ms, setup 0ms, collect 922ms, tests 1.81s, environment 1ms, prepare 469ms)[22m
+

@@ -1,0 +1,2398 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Exclude .bridge/ backup directory from Vitest, TypeScript, and ESLint so backup snapshots never pollute test runs, and implement Milestone 3 (Plan 03): add Stage 1 JSON Blueprint & Stage 2 3-Chapter Delimiter prompt builders and Kahn cycle-checked parsers (lib/llm-pipeline.ts), lazy-loaded React Flow + Dagre interactive prerequisite graph (components/DagGraphCanvas.tsx), full PlanStudio UI (Add Path modal, 3-Node Batch Prompt copier, Delimiter Paste Drawer, Node Inspector with Mark Known/Skip & Clear/Re-Paste), wire PlanStudio into AppShell, and add comprehensive Vitest parser & DAG tests (tests/plan-studio.test.ts).
+</summary>
+
+<file path="vitest.config.ts" action="update">
+import { defineConfig } from "vitest/config";
+import path from "node:path";
+
+export default defineConfig({
+  test: {
+    environment: "node",
+    include: ["tests/**/*.test.ts"],
+    exclude: ["node_modules", ".next", ".bridge"],
+  },
+  resolve: {
+    alias: {
+      "@": path.resolve(process.cwd()),
+    },
+  },
+});
+</file>
+
+<file path="tsconfig.json" action="update">
+{
+  "compilerOptions": {
+    "target": "ES2017",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "incremental": true,
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "paths": {
+      "@/*": ["./*"]
+    }
+  },
+  "include": [
+    "next-env.d.ts",
+    "**/*.ts",
+    "**/*.tsx",
+    ".next/types/**/*.ts",
+    ".next/dev/types/**/*.ts",
+    "**/*.mts"
+  ],
+  "exclude": ["node_modules", ".bridge"]
+}
+</file>
+
+<file path="eslint.config.mjs" action="update">
+import { defineConfig, globalIgnores } from "eslint/config";
+import nextVitals from "eslint-config-next/core-web-vitals";
+import nextTs from "eslint-config-next/typescript";
+
+const eslintConfig = defineConfig([
+  ...nextVitals,
+  ...nextTs,
+  globalIgnores([
+    ".next/**",
+    "out/**",
+    "build/**",
+    ".bridge/**",
+    "next-env.d.ts",
+  ]),
+]);
+
+export default eslintConfig;
+</file>
+
+<file path="lib/llm-pipeline.ts" action="create">
+import type { ClosingCheck, LocalConceptNode } from "@/lib/db";
+
+export interface BlueprintNodeSpec {
+  nodeKey: string;
+  microTitle: string;
+  coreConcept: string;
+  intrigueQuestion: string;
+  prerequisites: string[];
+}
+
+export interface ParsedBlueprint {
+  pathTitle: string;
+  nodes: BlueprintNodeSpec[];
+}
+
+export type BlueprintParseResult =
+  | { ok: true; data: ParsedBlueprint }
+  | { ok: false; error: string };
+
+export interface ParsedEpisodeItem {
+  nodeKey: string;
+  gkNotes: string[];
+  bodyMarkdown: string;
+  twistType: string;
+  twistCallout: string;
+  closingCheck: ClosingCheck | null;
+  wordCount: number;
+}
+
+export type EpisodeBatchParseResult =
+  | { ok: true; episodes: ParsedEpisodeItem[] }
+  | { ok: false; error: string };
+
+/**
+ * Builds the Stage 1 Master Prompt for ChatGPT Web or Gemini Web to generate
+ * a prerequisite Directed Acyclic Graph (DAG) JSON blueprint.
+ */
+export function buildStage1BlueprintPrompt(params: {
+  targetOutcome: string;
+  baselineGk: string[];
+}): string {
+  const gkLine =
+    params.baselineGk.length > 0
+      ? `The learner ALREADY knows these baseline concepts (do NOT waste chapters repeating them): ${params.baselineGk.join(", ")}.`
+      : "Assume intelligent general curiosity with no specialized domain jargon yet.";
+
+  return [
+    "Act as a Master Curriculum Architect and Light-Novel Series Showrunner.",
+    `TARGET LEARNING OUTCOME: "${params.targetOutcome.trim()}"`,
+    gkLine,
+    "",
+    "Break everything required to truly master the target outcome into a Directed Acyclic Graph (DAG) of 6 to 14 tightly scoped chapters.",
+    "STRICT GRANULARITY RULE:",
+    "- Every node MUST cover ONE cohesive concept that can be deeply explained in an unbroken 800 to 1,100 word (4–5 minute) light-novel style story.",
+    "- If a prerequisite topic takes more than 1,000 words to explain without rushing, split it into two sequential nodes (e.g., Intuition first, Edge Cases second).",
+    "- `prerequisites` must list the exact `nodeKey` IDs of earlier chapters in this graph that MUST be understood before reading this node (use `[]` for starting root chapters). Never create circular loops.",
+    "- `intrigueQuestion` must be a punchy, curiosity-gap mystery question shown BEFORE the chapter to hook a tired, bored mind.",
+    "",
+    "Output ONLY raw valid JSON matching this exact schema (no extra commentary):",
+    "{",
+    '  "pathTitle": "Short compelling title for this Learning Path",',
+    '  "nodes": [',
+    "    {",
+    '      "nodeKey": "ep_01",',
+    '      "microTitle": "Compelling light-novel style chapter title",',
+    '      "coreConcept": "1-sentence strict boundary of what this chapter teaches",',
+    '      "intrigueQuestion": "Why does X fail at the exact moment you expect Y?",',
+    '      "prerequisites": []',
+    "    }",
+    "  ]",
+    "}",
+  ].join("\n");
+}
+
+/**
+ * Extracts the outermost balanced `{ ... }` JSON object from raw LLM text
+ * (handling markdown code fences or polite intro/outro text) and validates
+ * topological acyclicity via Kahn's Algorithm.
+ */
+export function parseStage1Blueprint(rawInput: string): BlueprintParseResult {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return { ok: false, error: "Please paste the JSON output from your LLM." };
+  }
+
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+    return {
+      ok: false,
+      error:
+        "No JSON object `{ ... }` found. Make sure you copied the full Stage 1 Blueprint output.",
+    };
+  }
+
+  const jsonCandidate = trimmed.slice(firstBrace, lastBrace + 1);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonCandidate);
+  } catch {
+    return {
+      ok: false,
+      error:
+        "Invalid JSON syntax in pasted output. Check that the LLM reply finished generating completely.",
+    };
+  }
+
+  if (typeof parsed !== "object" || parsed === null) {
+    return { ok: false, error: "Blueprint root must be a JSON object." };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const pathTitle =
+    typeof record.pathTitle === "string" ? record.pathTitle.trim() : "";
+  if (!pathTitle) {
+    return {
+      ok: false,
+      error: 'Blueprint JSON is missing a non-empty `"pathTitle"` field.',
+    };
+  }
+
+  if (!Array.isArray(record.nodes) || record.nodes.length === 0) {
+    return {
+      ok: false,
+      error: 'Blueprint JSON must contain a non-empty `"nodes"` array.',
+    };
+  }
+
+  const nodes: BlueprintNodeSpec[] = [];
+  const keySet = new Set<string>();
+
+  for (let i = 0; i < record.nodes.length; i++) {
+    const item = record.nodes[i] as Record<string, unknown> | null;
+    if (!item || typeof item !== "object") {
+      return { ok: false, error: `Node at index ${i} is not a valid object.` };
+    }
+
+    const nodeKey =
+      typeof item.nodeKey === "string" ? item.nodeKey.trim() : "";
+    const microTitle =
+      typeof item.microTitle === "string" ? item.microTitle.trim() : "";
+    const coreConcept =
+      typeof item.coreConcept === "string" ? item.coreConcept.trim() : "";
+    const intrigueQuestion =
+      typeof item.intrigueQuestion === "string"
+        ? item.intrigueQuestion.trim()
+        : "";
+
+    if (!nodeKey || !microTitle || !coreConcept || !intrigueQuestion) {
+      return {
+        ok: false,
+        error: `Node "${nodeKey || `#${i + 1}`}" is missing nodeKey, microTitle, coreConcept, or intrigueQuestion.`,
+      };
+    }
+
+    if (keySet.has(nodeKey)) {
+      return {
+        ok: false,
+        error: `Duplicate nodeKey "${nodeKey}" found in blueprint.`,
+      };
+    }
+
+    const rawPrereqs = Array.isArray(item.prerequisites)
+      ? item.prerequisites
+      : [];
+    const prerequisites = Array.from(
+      new Set(
+        rawPrereqs
+          .filter((p): p is string => typeof p === "string")
+          .map((p) => p.trim())
+          .filter(Boolean)
+      )
+    );
+
+    keySet.add(nodeKey);
+    nodes.push({
+      nodeKey,
+      microTitle,
+      coreConcept,
+      intrigueQuestion,
+      prerequisites,
+    });
+  }
+
+  // Validate prerequisite references & run Kahn's cycle-detection algorithm
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+
+  for (const node of nodes) {
+    inDegree.set(node.nodeKey, 0);
+    dependents.set(node.nodeKey, []);
+  }
+
+  for (const node of nodes) {
+    for (const reqKey of node.prerequisites) {
+      if (reqKey === node.nodeKey) {
+        return {
+          ok: false,
+          error: `Node "${node.nodeKey}" lists itself as its own prerequisite.`,
+        };
+      }
+      if (!keySet.has(reqKey)) {
+        return {
+          ok: false,
+          error: `Node "${node.nodeKey}" references unknown prerequisite "${reqKey}".`,
+        };
+      }
+      inDegree.set(node.nodeKey, (inDegree.get(node.nodeKey) ?? 0) + 1);
+      dependents.get(reqKey)?.push(node.nodeKey);
+    }
+  }
+
+  const queue: string[] = [];
+  for (const [key, deg] of inDegree.entries()) {
+    if (deg === 0) queue.push(key);
+  }
+
+  let visitedCount = 0;
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    visitedCount++;
+    for (const childKey of dependents.get(current) ?? []) {
+      const nextDeg = (inDegree.get(childKey) ?? 1) - 1;
+      inDegree.set(childKey, nextDeg);
+      if (nextDeg === 0) {
+        queue.push(childKey);
+      }
+    }
+  }
+
+  if (visitedCount !== nodes.length) {
+    return {
+      ok: false,
+      error:
+        "Circular prerequisite dependency detected in DAG. Ask your LLM to ensure prerequisites strictly point to earlier concepts.",
+    };
+  }
+
+  return {
+    ok: true,
+    data: { pathTitle, nodes },
+  };
+}
+
+/**
+ * Counts how many total downstream nodes depend (directly or transitively) on each nodeKey.
+ */
+export function computeDownstreamCounts(
+  nodes: Pick<LocalConceptNode, "nodeKey" | "prerequisites">[]
+): Map<string, number> {
+  const childrenMap = new Map<string, string[]>();
+  for (const n of nodes) {
+    childrenMap.set(n.nodeKey, []);
+  }
+  for (const n of nodes) {
+    for (const req of n.prerequisites) {
+      childrenMap.get(req)?.push(n.nodeKey);
+    }
+  }
+
+  const counts = new Map<string, number>();
+  for (const n of nodes) {
+    const visited = new Set<string>();
+    const stack = [...(childrenMap.get(n.nodeKey) ?? [])];
+    while (stack.length > 0) {
+      const curr = stack.pop()!;
+      if (!visited.has(curr)) {
+        visited.add(curr);
+        for (const next of childrenMap.get(curr) ?? []) {
+          stack.push(next);
+        }
+      }
+    }
+    counts.set(n.nodeKey, visited.size);
+  }
+  return counts;
+}
+
+/**
+ * Selects up to `limit` (default 3) unlocked nodes that still need content,
+ * prioritized by highest downstream child count so bottleneck concepts hydrate first.
+ */
+export function pickNextNodesForBatchPrompt(
+  nodes: LocalConceptNode[],
+  limit = 3
+): LocalConceptNode[] {
+  const downstream = computeDownstreamCounts(nodes);
+  return nodes
+    .filter(
+      (n) =>
+        (n.status === "unlocked" || n.status === "in_progress") && !n.hasContent
+    )
+    .sort((a, b) => {
+      const diff =
+        (downstream.get(b.nodeKey) ?? 0) - (downstream.get(a.nodeKey) ?? 0);
+      if (diff !== 0) return diff;
+      return a.nodeKey.localeCompare(b.nodeKey);
+    })
+    .slice(0, limit);
+}
+
+/**
+ * Builds the Stage 2 Batch Content Prompt (1 to 3 nodes, ~800–1,100 words each)
+ * enforcing organic <=200w narrative beats, bold ### sub-headings, and crash-proof delimiter tags.
+ */
+export function buildStage2BatchPrompt(params: {
+  pathTitle: string;
+  targetOutcome: string;
+  completedTitles: string[];
+  targetNodes: Pick<
+    LocalConceptNode,
+    "nodeKey" | "microTitle" | "coreConcept" | "intrigueQuestion"
+  >[];
+}): string {
+  const knownContext =
+    params.completedTitles.length > 0
+      ? `Concepts already mastered earlier in this Path: ${params.completedTitles.join("; ")}.`
+      : "These are foundational chapters in this Path.";
+
+  const nodeSpecsText = params.targetNodes
+    .map(
+      (n, idx) =>
+        `${idx + 1}. NODE KEY: ${n.nodeKey}\n   TITLE: ${n.microTitle}\n   CORE CONCEPT: ${n.coreConcept}\n   OPENING INTRIGUE QUESTION: ${n.intrigueQuestion}`
+    )
+    .join("\n\n");
+
+  return [
+    `Act as an elite Light-Novel Science & Engineering Author writing for the Path "${params.pathTitle}" (Goal: ${params.targetOutcome}).`,
+    knownContext,
+    "",
+    `Write FULL, UNBROKEN chapters for the ${params.targetNodes.length} chapter(s) listed below.`,
+    "",
+    "MANDATORY LIGHT-NOVEL WRITING & PACING RULES (DO NOT SHORTEN OR SUMMARIZE):",
+    "1. WORD COUNT: Each chapter MUST be 800 to 1,100 words (a deeply engaging 4–5 minute unbroken read).",
+    "2. OPENING: Start immediately inside a concrete failure, mystery, vivid scenario, or conflict that connects to the Opening Intrigue Question. Never open with dry textbook definitions.",
+    "3. ORGANIC SUB-TOPIC GROUPING: Divide each 800–1,100 word chapter naturally into 3 to 5 sub-topic sections using `### Clear Curiosity Sub-Heading` (3–7 words). Keep each sub-section under ~200 words, written in airy 2–3 sentence paragraphs.",
+    "4. BOLD SIGNALING: Use sparse full-phrase `**bolding**` (at most 1 key phrase every 2–3 paragraphs). NEVER bold half-words (no Bionic Reading).",
+    "5. ---GK--- SECTION: Leave completely EMPTY unless a genuinely obscure prerequisite term appears. If needed, list max 1–3 lines formatted as `Term: plain 1-sentence meaning`.",
+    "",
+    "CHAPTERS TO WRITE NOW:",
+    nodeSpecsText,
+    "",
+    "STRICT OUTPUT FORMAT (Use these exact delimiter tags for EVERY chapter; do NOT wrap inside JSON):",
+    "",
+    "===NODE: <exact nodeKey>===",
+    "---GK---",
+    "(leave blank if no hard terms, or write 1 line per term)",
+    "---BODY---",
+    "(800 to 1,100 words of light-novel prose with ### Sub-Topic Headings and 2–3 sentence paragraphs)",
+    "---TWIST---",
+    "TYPE: counterintuitive_fact",
+    "TEXT: (2–4 punchy sentences revealing a surprising twist, edge-case disaster, or counterintuitive insight)",
+    "---CHECK---",
+    "QUESTION: (1-sentence question testing the chapter's core insight)",
+    "OPTION_A: First choice",
+    "OPTION_B: Second choice",
+    "OPTION_C: Third choice",
+    "OPTION_D: Fourth choice",
+    "ANSWER: B",
+    "===END_NODE===",
+  ].join("\n");
+}
+
+function countWords(text: string): number {
+  const cleaned = text.trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+function parseGkSection(rawGk: string): string[] {
+  const trimmed = rawGk.trim();
+  if (!trimmed) return [];
+
+  const ignoredTokens = new Set([
+    "none",
+    "none.",
+    "empty",
+    "n/a",
+    "(leave blank if no hard terms, or write 1 line per term)",
+    "(empty)",
+    "nil",
+  ]);
+  if (ignoredTokens.has(trimmed.toLowerCase())) {
+    return [];
+  }
+
+  return trimmed
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[-*•]\s*/, "").trim())
+    .filter((line) => line.length > 0 && !ignoredTokens.has(line.toLowerCase()));
+}
+
+function parseTwistSection(rawTwist: string): {
+  twistType: string;
+  twistCallout: string;
+} {
+  const trimmed = rawTwist.trim();
+  if (!trimmed) {
+    return { twistType: "counterintuitive_fact", twistCallout: "" };
+  }
+
+  const typeMatch = trimmed.match(/^TYPE:\s*(.+)$/im);
+  const textMatch = trimmed.match(/^TEXT:\s*([\s\S]+)$/im);
+
+  const twistType = typeMatch ? typeMatch.trim() : "counterintuitive_fact";
+  let twistCallout = "";
+  if (textMatch) {
+    twistCallout = textMatch.trim();
+  } else {
+    twistCallout = trimmed.replace(/^TYPE:\s*.+$/im, "").trim();
+  }
+
+  return { twistType, twistCallout };
+}
+
+function parseCheckSection(rawCheck: string): ClosingCheck | null {
+  const trimmed = rawCheck.trim();
+  if (!trimmed) return null;
+
+  const qMatch = trimmed.match(/^QUESTION:\s*(.+)$/im);
+  const optA = trimmed.match(/^OPTION_A:\s*(.+)$/im);
+  const optB = trimmed.match(/^OPTION_B:\s*(.+)$/im);
+  const optC = trimmed.match(/^OPTION_C:\s*(.+)$/im);
+  const optD = trimmed.match(/^OPTION_D:\s*(.+)$/im);
+  const ansMatch = trimmed.match(/^ANSWER:\s*([A-D])/im);
+
+  if (qMatch && optA && optB) {
+    const options = [
+      optA.trim(),
+      optB.trim(),
+      ...(optC ? [optC.trim()] : []),
+      ...(optD ? [optD.trim()] : []),
+    ];
+    const letter = ansMatch ? ansMatch.toUpperCase() : "A";
+    const letterIndex = ["A", "B", "C", "D"].indexOf(letter);
+    const correctIndex =
+      letterIndex >= 0 && letterIndex < options.length ? letterIndex : 0;
+
+    return {
+      question: qMatch.trim(),
+      options,
+      correctIndex,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Crash-proof Stage 2 multi-chapter delimiter parser (`===NODE: key===`).
+ * Handles unescaped quotes, dialogue, markdown bolding, ### headings, and empty GK blocks.
+ */
+export function parseStage2Episodes(
+  rawInput: string,
+  validNodeKeys: Set<string>
+): EpisodeBatchParseResult {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: "Please paste the Stage 2 chapter output from your LLM.",
+    };
+  }
+
+  const blockRegex = /===NODE:\s*([^\n=]+?)\s*===([\s\S]*?)(?====NODE:|===END_NODE===|$)/gi;
+  const episodes: ParsedEpisodeItem[] = [];
+  const seenKeys = new Set<string>();
+
+  let match: RegExpExecArray | null;
+  while ((match = blockRegex.exec(trimmed)) !== null) {
+    const nodeKey = match.trim();
+    const content = match[2];
+
+    if (!validNodeKeys.has(nodeKey)) {
+      return {
+        ok: false,
+        error: `Chapter block "===NODE: ${nodeKey}===" does not match any nodeKey in this Path.`,
+      };
+    }
+
+    if (seenKeys.has(nodeKey)) {
+      return {
+        ok: false,
+        error: `Duplicate chapter block found for nodeKey "${nodeKey}".`,
+      };
+    }
+
+    const gkMatch = content.match(
+      /---GK---([\s\S]*?)(?=---BODY---|---TWIST---|---CHECK---|$)/i
+    );
+    const bodyMatch = content.match(
+      /---BODY---([\s\S]*?)(?=---TWIST---|---CHECK---|$)/i
+    );
+    const twistMatch = content.match(
+      /---TWIST---([\s\S]*?)(?=---CHECK---|$)/i
+    );
+    const checkMatch = content.match(/---CHECK---([\s\S]*?)$/i);
+
+    const bodyMarkdown = bodyMatch ? bodyMatch.trim() : "";
+    if (!bodyMarkdown || countWords(bodyMarkdown) < 20) {
+      return {
+        ok: false,
+        error: `Node "${nodeKey}" is missing a valid ---BODY--- story section.`,
+      };
+    }
+
+    const gkNotes = gkMatch ? parseGkSection(gkMatch) : [];
+    const { twistType, twistCallout } = twistMatch
+      ? parseTwistSection(twistMatch)
+      : { twistType: "counterintuitive_fact", twistCallout: "" };
+    const closingCheck = checkMatch ? parseCheckSection(checkMatch) : null;
+
+    seenKeys.add(nodeKey);
+    episodes.push({
+      nodeKey,
+      gkNotes,
+      bodyMarkdown,
+      twistType,
+      twistCallout,
+      closingCheck,
+      wordCount: countWords(bodyMarkdown),
+    });
+  }
+
+  if (episodes.length === 0) {
+    return {
+      ok: false,
+      error:
+        'No "===NODE: <key>===" blocks found. Make sure you used the Stage 2 Batch Prompt.',
+    };
+  }
+
+  return { ok: true, episodes };
+}
+</file>
+
+<file path="components/DagGraphCanvas.tsx" action="create">
+"use client";
+
+import React, { useMemo } from "react";
+import {
+  ReactFlow,
+  Background,
+  Controls,
+  MarkerType,
+  Position,
+  type Node,
+  type Edge,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import dagre from "@dagrejs/dagre";
+import type { LocalConceptNode } from "@/lib/db";
+
+interface DagGraphCanvasProps {
+  nodes: LocalConceptNode[];
+  selectedNodeId: string | null;
+  onSelectNode: (nodeId: string) => void;
+}
+
+const NODE_WIDTH = 240;
+const NODE_HEIGHT = 86;
+
+function getVisualStyleForNode(
+  node: LocalConceptNode,
+  isSelected: boolean
+): React.CSSProperties {
+  const isDone = node.status === "completed" || node.status === "skipped";
+  const isUnlocked =
+    node.status === "unlocked" || node.status === "in_progress";
+
+  let border = "1.5px solid var(--border-subtle)";
+  let opacity = 0.58;
+
+  if (isDone) {
+    border = "2px solid var(--accent-mastery)";
+    opacity = 1;
+  } else if (isUnlocked && node.hasContent) {
+    border = "2px solid var(--accent-curiosity)";
+    opacity = 1;
+  } else if (isUnlocked && !node.hasContent) {
+    border = "2px dashed var(--accent-curiosity)";
+    opacity = 0.95;
+  }
+
+  return {
+    width: NODE_WIDTH,
+    borderRadius: "16px",
+    padding: "10px 12px",
+    backgroundColor: "var(--bg-card)",
+    color: "var(--text-body)",
+    border,
+    opacity,
+    boxShadow: isSelected
+      ? "0 0 0 3px color-mix(in srgb, var(--accent-curiosity) 35%, transparent)"
+      : "none",
+    cursor: "pointer",
+    textAlign: "left",
+    fontFamily: "var(--font-heading), sans-serif",
+  };
+}
+
+function getStatusBadgeText(node: LocalConceptNode): string {
+  if (node.status === "completed") return "Completed";
+  if (node.status === "skipped") return "Skipped (GK)";
+  if (
+    (node.status === "unlocked" || node.status === "in_progress") &&
+    node.hasContent
+  ) {
+    return "Ready to Read";
+  }
+  if (node.status === "unlocked" && !node.hasContent) {
+    return "Needs Text";
+  }
+  return "Locked";
+}
+
+export default function DagGraphCanvas({
+  nodes,
+  selectedNodeId,
+  onSelectNode,
+}: DagGraphCanvasProps) {
+  const { flowNodes, flowEdges } = useMemo(() => {
+    const g = new dagre.graphlib.Graph();
+    g.setDefaultEdgeLabel(() => ({}));
+    g.setGraph({ rankdir: "TB", nodesep: 44, ranksep: 68 });
+
+    const byKey = new Map<string, LocalConceptNode>();
+    for (const n of nodes) {
+      byKey.set(n.nodeKey, n);
+      g.setNode(n.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+    }
+
+    const builtEdges: Edge[] = [];
+    for (const n of nodes) {
+      for (const reqKey of n.prerequisites) {
+        const parent = byKey.get(reqKey);
+        if (parent) {
+          g.setEdge(parent.id, n.id);
+          const parentDone =
+            parent.status === "completed" || parent.status === "skipped";
+          builtEdges.push({
+            id: `${parent.id}->${n.id}`,
+            source: parent.id,
+            target: n.id,
+            animated:
+              parentDone &&
+              (n.status === "unlocked" || n.status === "in_progress"),
+            style: {
+              stroke: parentDone
+                ? "var(--accent-mastery)"
+                : "var(--border-subtle)",
+              strokeWidth: 2,
+            },
+            markerEnd: {
+              type: MarkerType.ArrowClosed,
+              color: parentDone
+                ? "var(--accent-mastery)"
+                : "var(--border-subtle)",
+            },
+          });
+        }
+      }
+    }
+
+    dagre.layout(g);
+
+    const builtNodes: Node[] = nodes.map((n) => {
+      const pos = g.node(n.id) ?? { x: 0, y: 0 };
+      const isSelected = n.id === selectedNodeId;
+      const badge = getStatusBadgeText(n);
+
+      return {
+        id: n.id,
+        position: {
+          x: pos.x - NODE_WIDTH / 2,
+          y: pos.y - NODE_HEIGHT / 2,
+        },
+        sourcePosition: Position.Bottom,
+        targetPosition: Position.Top,
+        style: getVisualStyleForNode(n, isSelected),
+        data: {
+          label: (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">
+                <span style={{ color: "var(--text-muted)" }}>{n.nodeKey}</span>
+                <span
+                  style={{
+                    color:
+                      n.status === "completed" || n.status === "skipped"
+                        ? "var(--accent-mastery)"
+                        : n.status === "locked"
+                          ? "var(--text-muted)"
+                          : "var(--accent-curiosity)",
+                  }}
+                >
+                  {badge}
+                </span>
+              </div>
+              <div className="text-xs font-extrabold leading-snug line-clamp-2">
+                {n.microTitle}
+              </div>
+            </div>
+          ),
+        },
+      };
+    });
+
+    return { flowNodes: builtNodes, flowEdges: builtEdges };
+  }, [nodes, selectedNodeId]);
+
+  return (
+    <div
+      className="w-full h-[420px] sm:h-[500px] rounded-2xl border overflow-hidden"
+      style={{
+        backgroundColor: "var(--bg-canvas)",
+        borderColor: "var(--border-subtle)",
+      }}
+    >
+      <ReactFlow
+        nodes={flowNodes}
+        edges={flowEdges}
+        fitView
+        fitViewOptions={{ padding: 0.2 }}
+        nodesDraggable={false}
+        nodesConnectable={false}
+        onNodeClick={(_, clickedNode) => onSelectNode(clickedNode.id)}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background gap={22} size={1} />
+        <Controls showInteractive={false} />
+      </ReactFlow>
+    </div>
+  );
+}
+</file>
+
+<file path="components/PlanStudio.tsx" action="create">
+"use client";
+
+import React, { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
+import { useLiveQuery } from "dexie-react-hooks";
+import {
+  Plus,
+  Copy,
+  Check,
+  ArrowLeft,
+  Sparkles,
+  FilePlus2,
+  RotateCcw,
+  FastForward,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import {
+  db,
+  recomputePathUnlocks,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  buildStage1BlueprintPrompt,
+  buildStage2BatchPrompt,
+  parseStage1Blueprint,
+  parseStage2Episodes,
+  pickNextNodesForBatchPrompt,
+} from "@/lib/llm-pipeline";
+
+// EC-3: Lazy-load React Flow + Dagre strictly inside Plan Studio (0 KB on Home/Feed)
+const DagGraphCanvas = dynamic(() => import("@/components/DagGraphCanvas"), {
+  ssr: false,
+  loading: () => (
+    <div
+      className="w-full h-[420px] rounded-2xl border flex items-center justify-center text-sm font-bold"
+      style={{
+        backgroundColor: "var(--bg-canvas)",
+        borderColor: "var(--border-subtle)",
+        color: "var(--text-muted)",
+      }}
+    >
+      Loading Prerequisite Constellation...
+    </div>
+  ),
+});
+
+interface PlanStudioProps {
+  user: PublicUser;
+}
+
+export function PlanStudio({ user }: PlanStudioProps) {
+  const [activePathId, setActivePathId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+
+  // Add Path Modal State (Stage 1)
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [targetOutcome, setTargetOutcome] = useState("");
+  const [baselineGkInput, setBaselineGkInput] = useState("");
+  const [blueprintJsonInput, setBlueprintJsonInput] = useState("");
+  const [stage1Copied, setStage1Copied] = useState(false);
+  const [stage1Error, setStage1Error] = useState<string | null>(null);
+
+  // Batch Paste Drawer State (Stage 2)
+  const [pasteDrawerOpen, setPasteDrawerOpen] = useState(false);
+  const [stage2RawInput, setStage2RawInput] = useState("");
+  const [stage2Copied, setStage2Copied] = useState(false);
+  const [singleNodeCopied, setSingleNodeCopied] = useState(false);
+  const [stage2Message, setStage2Message] = useState<{
+    type: "error" | "success";
+    text: string;
+  } | null>(null);
+
+  const paths = useLiveQuery(
+    () =>
+      db.paths
+        .where("userId")
+        .equals(user.id)
+        .reverse()
+        .sortBy("updatedAt"),
+    [user.id],
+    [] as LocalPath[]
+  );
+
+  const allUserNodes = useLiveQuery(
+    () => db.conceptNodes.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalConceptNode[]
+  );
+
+  const activePath = useMemo(
+    () => paths.find((p) => p.id === activePathId) ?? null,
+    [paths, activePathId]
+  );
+
+  const activePathNodes = useMemo(
+    () => allUserNodes.filter((n) => n.pathId === activePathId),
+    [allUserNodes, activePathId]
+  );
+
+  const selectedNode = useMemo(
+    () =>
+      activePathNodes.find((n) => n.id === selectedNodeId) ??
+      activePathNodes[0] ??
+      null,
+    [activePathNodes, selectedNodeId]
+  );
+
+  const selectedEpisode = useLiveQuery(
+    async () =>
+      selectedNode ? (await db.episodes.get(selectedNode.id)) ?? null : null,
+    [selectedNode?.id],
+    null as LocalEpisode | null
+  );
+
+  const nextBatchNodes = useMemo(
+    () => pickNextNodesForBatchPrompt(activePathNodes, 3),
+    [activePathNodes]
+  );
+
+  async function copyTextToClipboard(
+    text: string,
+    onDone: () => void
+  ): Promise<void> {
+    await navigator.clipboard.writeText(text);
+    onDone();
+  }
+
+  function parseGkListInput(raw: string): string[] {
+    return raw
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  async function handleCopyStage1Prompt() {
+    if (!targetOutcome.trim()) {
+      setStage1Error("Enter what you want to learn first so the prompt includes it.");
+      return;
+    }
+    setStage1Error(null);
+    const prompt = buildStage1BlueprintPrompt({
+      targetOutcome,
+      baselineGk: parseGkListInput(baselineGkInput),
+    });
+    await copyTextToClipboard(prompt, () => {
+      setStage1Copied(true);
+      setTimeout(() => setStage1Copied(false), 2500);
+    });
+  }
+
+  async function handleCreatePathFromBlueprint(e: React.FormEvent) {
+    e.preventDefault();
+    setStage1Error(null);
+
+    const parsed = parseStage1Blueprint(blueprintJsonInput);
+    if (!parsed.ok) {
+      setStage1Error(parsed.error);
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const pathId = crypto.randomUUID();
+    const baselineGk = parseGkListInput(baselineGkInput);
+
+    const newPath: LocalPath = {
+      id: pathId,
+      userId: user.id,
+      title: parsed.data.pathTitle,
+      targetOutcome: targetOutcome.trim() || parsed.data.pathTitle,
+      baselineGk,
+      isPaused: false,
+      lastActiveNodeId: null,
+      updatedAt: now,
+    };
+
+    const createdNodes: LocalConceptNode[] = parsed.data.nodes.map((spec) => ({
+      id: crypto.randomUUID(),
+      nodeKey: spec.nodeKey,
+      userId: user.id,
+      pathId,
+      microTitle: spec.microTitle,
+      coreConcept: spec.coreConcept,
+      intrigueQuestion: spec.intrigueQuestion,
+      prerequisites: spec.prerequisites,
+      status: spec.prerequisites.length === 0 ? "unlocked" : "locked",
+      hasContent: false,
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    }));
+
+    await db.transaction("rw", db.paths, db.conceptNodes, async () => {
+      await db.paths.add(newPath);
+      await db.conceptNodes.bulkAdd(createdNodes);
+    });
+
+    setTargetOutcome("");
+    setBaselineGkInput("");
+    setBlueprintJsonInput("");
+    setAddModalOpen(false);
+    setActivePathId(pathId);
+    setSelectedNodeId(createdNodes[0]?.id ?? null);
+  }
+
+  async function handleCopyNextBatchPrompt() {
+    if (!activePath || nextBatchNodes.length === 0) return;
+
+    const completedTitles = activePathNodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.microTitle);
+
+    const prompt = buildStage2BatchPrompt({
+      pathTitle: activePath.title,
+      targetOutcome: activePath.targetOutcome,
+      completedTitles,
+      targetNodes: nextBatchNodes,
+    });
+
+    await copyTextToClipboard(prompt, () => {
+      setStage2Copied(true);
+      setTimeout(() => setStage2Copied(false), 2500);
+    });
+  }
+
+  async function handleCopySingleNodePrompt(node: LocalConceptNode) {
+    if (!activePath) return;
+    const completedTitles = activePathNodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.microTitle);
+
+    const prompt = buildStage2BatchPrompt({
+      pathTitle: activePath.title,
+      targetOutcome: activePath.targetOutcome,
+      completedTitles,
+      targetNodes: [node],
+    });
+
+    await copyTextToClipboard(prompt, () => {
+      setSingleNodeCopied(true);
+      setTimeout(() => setSingleNodeCopied(false), 2500);
+    });
+  }
+
+  async function handlePasteStage2Batch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activePath) return;
+    setStage2Message(null);
+
+    const validKeys = new Set(activePathNodes.map((n) => n.nodeKey));
+    const parsed = parseStage2Episodes(stage2RawInput, validKeys);
+    if (!parsed.ok) {
+      setStage2Message({ type: "error", text: parsed.error });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nodeByKey = new Map(activePathNodes.map((n) => [n.nodeKey, n]));
+    const episodesToSave: LocalEpisode[] = [];
+    const nodesToUpdate: LocalConceptNode[] = [];
+    let totalWords = 0;
+
+    for (const item of parsed.episodes) {
+      const targetNode = nodeByKey.get(item.nodeKey);
+      if (!targetNode) continue;
+
+      totalWords += item.wordCount;
+      episodesToSave.push({
+        nodeId: targetNode.id,
+        userId: user.id,
+        pathId: activePath.id,
+        gkNotes: item.gkNotes,
+        bodyMarkdown: item.bodyMarkdown,
+        twistType: item.twistType,
+        twistCallout: item.twistCallout,
+        closingCheck: item.closingCheck,
+        wordCount: item.wordCount,
+        updatedAt: now,
+      });
+
+      nodesToUpdate.push({
+        ...targetNode,
+        hasContent: true,
+        updatedAt: now,
+      });
+    }
+
+    await db.transaction(
+      "rw",
+      db.episodes,
+      db.conceptNodes,
+      db.paths,
+      async () => {
+        await db.episodes.bulkPut(episodesToSave);
+        await db.conceptNodes.bulkPut(nodesToUpdate);
+        await db.paths.update(activePath.id, { updatedAt: now });
+      }
+    );
+
+    setStage2RawInput("");
+    setStage2Message({
+      type: "success",
+      text: `Hydrated ${episodesToSave.length} chapter(s) (${totalWords.toLocaleString()} words total)!`,
+    });
+    setTimeout(() => {
+      setPasteDrawerOpen(false);
+      setStage2Message(null);
+    }, 1200);
+  }
+
+  async function handleMarkKnownOrSkip(node: LocalConceptNode) {
+    if (!activePath) return;
+    const now = new Date().toISOString();
+    await db.conceptNodes.update(node.id, {
+      status: "skipped",
+      updatedAt: now,
+    });
+    await recomputePathUnlocks(activePath.id);
+    await db.paths.update(activePath.id, { updatedAt: now });
+  }
+
+  async function handleClearAndRepaste(node: LocalConceptNode) {
+    if (!activePath) return;
+    const now = new Date().toISOString();
+    await db.transaction("rw", db.episodes, db.conceptNodes, async () => {
+      await db.episodes.delete(node.id);
+      await db.conceptNodes.update(node.id, {
+        hasContent: false,
+        lastParagraphIndex: 0,
+        status: node.prerequisites.length === 0 ? "unlocked" : node.status,
+        updatedAt: now,
+      });
+    });
+    await recomputePathUnlocks(activePath.id);
+  }
+
+  async function handleDeletePath(pathId: string) {
+    await db.transaction(
+      "rw",
+      db.paths,
+      db.conceptNodes,
+      db.episodes,
+      async () => {
+        await db.episodes.where("pathId").equals(pathId).delete();
+        await db.conceptNodes.where("pathId").equals(pathId).delete();
+        await db.paths.delete(pathId);
+      }
+    );
+    if (activePathId === pathId) {
+      setActivePathId(null);
+      setSelectedNodeId(null);
+    }
+  }
+
+  // ============================================================================
+  // VIEW 1: PATHS OVERVIEW + "+ ADD NEW PATH"
+  // ============================================================================
+  if (!activePath) {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h1
+              className="text-2xl font-extrabold tracking-tight"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              Plan Studio
+            </h1>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              Architect prerequisite DAGs and paste 3-chapter Light-Novel
+              batches from ChatGPT or Gemini Web.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setStage1Error(null);
+              setAddModalOpen(true);
+            }}
+            className="px-4 py-2.5 rounded-xl font-bold text-sm text-white flex items-center gap-2 shrink-0 cursor-pointer"
+            style={{
+              backgroundColor: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <Plus className="w-4 h-4" />
+            Add New Path
+          </button>
+        </div>
+
+        {paths.length === 0 ? (
+          <div
+            className="rounded-2xl border p-8 text-center space-y-4"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <Sparkles
+              className="w-8 h-8 mx-auto"
+              style={{ color: "var(--accent-curiosity)" }}
+            />
+            <div className="max-w-md mx-auto space-y-1.5">
+              <h2
+                className="text-lg font-extrabold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                Create Your First Learning Path
+              </h2>
+              <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+                Tell your Web LLM what outcome you want to master. It builds a
+                prerequisite DAG so you never hit missing background knowledge.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAddModalOpen(true)}
+              className="px-5 py-2.5 rounded-xl font-bold text-sm text-white inline-flex items-center gap-2 cursor-pointer"
+              style={{
+                backgroundColor: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Plus className="w-4 h-4" />
+              Start Stage 1 Blueprint
+            </button>
+          </div>
+        ) : (
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            {paths.map((p) => {
+              const pNodes = allUserNodes.filter((n) => n.pathId === p.id);
+              const doneCount = pNodes.filter(
+                (n) => n.status === "completed" || n.status === "skipped"
+              ).length;
+              const readyCount = pNodes.filter(
+                (n) =>
+                  (n.status === "unlocked" || n.status === "in_progress") &&
+                  n.hasContent
+              ).length;
+              const needsTextCount = pNodes.filter(
+                (n) =>
+                  (n.status === "unlocked" || n.status === "in_progress") &&
+                  !n.hasContent
+              ).length;
+
+              return (
+                <div
+                  key={p.id}
+                  onClick={() => {
+                    setActivePathId(p.id);
+                    setSelectedNodeId(pNodes[0]?.id ?? null);
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      setActivePathId(p.id);
+                      setSelectedNodeId(pNodes[0]?.id ?? null);
+                    }
+                  }}
+                  className="rounded-2xl border p-5 text-left cursor-pointer transition-all hover:shadow-xs flex flex-col justify-between gap-4"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-1.5">
+                      <h3
+                        className="text-base font-extrabold leading-snug"
+                        style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                      >
+                        {p.title}
+                      </h3>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${p.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeletePath(p.id);
+                        }}
+                        className="p-1.5 rounded-lg opacity-60 hover:opacity-100 cursor-pointer"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <p
+                      className="text-xs line-clamp-2"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {p.targetOutcome}
+                    </p>
+                  </div>
+
+                  <div
+                    className="flex flex-wrap items-center gap-2 text-xs font-bold"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    <span
+                      className="px-2.5 py-1 rounded-lg border"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--accent-mastery)",
+                      }}
+                    >
+                      {doneCount}/{pNodes.length} Done
+                    </span>
+                    <span
+                      className="px-2.5 py-1 rounded-lg border"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--accent-curiosity)",
+                      }}
+                    >
+                      {readyCount} Ready
+                    </span>
+                    {needsTextCount > 0 && (
+                      <span
+                        className="px-2.5 py-1 rounded-lg border"
+                        style={{
+                          backgroundColor: "var(--bg-canvas)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        {needsTextCount} Unlocked Need Text
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Stage 1 "+ Add New Path" Modal */}
+        {addModalOpen && (
+          <div
+            onClick={() => setAddModalOpen(false)}
+            role="presentation"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4 cursor-pointer"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Add New Learning Path"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl rounded-t-3xl sm:rounded-3xl border p-6 shadow-xl max-h-[90dvh] overflow-y-auto cursor-default space-y-4"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <h2
+                  className="text-lg font-extrabold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  New Learning Path (Stage 1 DAG Blueprint)
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(false)}
+                  className="p-2 rounded-full border cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={handleCreatePathFromBlueprint}
+                className="space-y-4"
+              >
+                <div>
+                  <label
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    1. What Outcome Do You Want to Master?
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={targetOutcome}
+                    onChange={(e) => setTargetOutcome(e.target.value)}
+                    placeholder="e.g. Distributed Consensus (Raft) or Behavioral Economics"
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    Baseline Concepts You Already Know{" "}
+                    <span className="font-normal lowercase">(optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={baselineGkInput}
+                    onChange={(e) => setBaselineGkInput(e.target.value)}
+                    placeholder="e.g. HTTP basics, TCP sockets, JSON"
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCopyStage1Prompt}
+                  className="w-full py-2.5 px-4 rounded-xl border font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--accent-curiosity)",
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {stage1Copied ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      Copied! Paste into ChatGPT / Gemini Web
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4" />
+                      2. Copy Stage 1 Blueprint Prompt
+                    </>
+                  )}
+                </button>
+
+                <div>
+                  <label
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    3. Paste LLM Blueprint JSON Output Here
+                  </label>
+                  <textarea
+                    rows={6}
+                    required
+                    value={blueprintJsonInput}
+                    onChange={(e) => setBlueprintJsonInput(e.target.value)}
+                    placeholder='Paste the {"pathTitle": "...", "nodes": [...]} reply here...'
+                    className="w-full p-3.5 rounded-xl border text-xs font-mono outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+
+                {stage1Error && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl border text-xs font-semibold"
+                    style={{
+                      borderColor: "var(--accent-curiosity)",
+                      color: "var(--accent-curiosity)",
+                    }}
+                  >
+                    {stage1Error}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="w-full py-3 px-4 rounded-xl font-bold text-sm text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Build Prerequisite DAG &rarr;
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // VIEW 2: INTERACTIVE PATH DAG + STAGE 2 3-CHAPTER STUDIO
+  // ============================================================================
+  return (
+    <div className="space-y-5">
+      {/* Header & Stage 2 Batch Controls */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setActivePathId(null)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            All Paths
+          </button>
+          <h1
+            className="text-xl font-extrabold tracking-tight"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            {activePath.title}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={nextBatchNodes.length === 0}
+            onClick={handleCopyNextBatchPrompt}
+            className="px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--accent-curiosity)",
+              color: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {stage2Copied ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                Prompt Copied!
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                Copy Next {nextBatchNodes.length || 3} Nodes Prompt
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setStage2Message(null);
+              setPasteDrawerOpen(true);
+            }}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+            style={{
+              backgroundColor: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            Paste Chapters
+          </button>
+        </div>
+      </div>
+
+      {/* DAG Canvas + Node Inspector Grid */}
+      <div className="grid gap-5 lg:grid-cols-[1fr_340px]">
+        <DagGraphCanvas
+          nodes={activePathNodes}
+          selectedNodeId={selectedNode?.id ?? null}
+          onSelectNode={(id) => setSelectedNodeId(id)}
+        />
+
+        {/* Selected Node Inspector */}
+        {selectedNode && (
+          <aside
+            className="rounded-2xl border p-5 flex flex-col justify-between gap-4"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {selectedNode.nodeKey}
+                </span>
+                <span
+                  style={{
+                    color:
+                      selectedNode.status === "completed" ||
+                      selectedNode.status === "skipped"
+                        ? "var(--accent-mastery)"
+                        : "var(--accent-curiosity)",
+                  }}
+                >
+                  {selectedNode.status.replace("_", " ")}
+                  {selectedEpisode
+                    ? ` · ${selectedEpisode.wordCount}w`
+                    : " · No Text Yet"}
+                </span>
+              </div>
+
+              <h2
+                className="text-base font-extrabold leading-snug"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                {selectedNode.microTitle}
+              </h2>
+
+              <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                {selectedNode.coreConcept}
+              </p>
+
+              <div
+                className="p-3 rounded-xl border text-xs"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div
+                  className="font-bold uppercase tracking-wider mb-1 text-[10px]"
+                  style={{ color: "var(--accent-curiosity)" }}
+                >
+                  Pre-Read Intrigue Hook
+                </div>
+                <div className="font-semibold">
+                  {selectedNode.intrigueQuestion}
+                </div>
+              </div>
+
+              <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                <strong>Prerequisites:</strong>{" "}
+                {selectedNode.prerequisites.length > 0
+                  ? selectedNode.prerequisites.join(", ")
+                  : "None (Root Node)"}
+              </div>
+            </div>
+
+            <div
+              className="space-y-2 pt-3 border-t"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <button
+                type="button"
+                onClick={() => handleCopySingleNodePrompt(selectedNode)}
+                className="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {singleNodeCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Copied Node Prompt
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Prompt for {selectedNode.nodeKey} Only
+                  </>
+                )}
+              </button>
+
+              {selectedNode.status !== "completed" &&
+                selectedNode.status !== "skipped" && (
+                  <button
+                    type="button"
+                    onClick={() => handleMarkKnownOrSkip(selectedNode)}
+                    className="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--accent-mastery)",
+                      color: "var(--accent-mastery)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    <FastForward className="w-3.5 h-3.5" />
+                    Mark Known / Skip (Unlock Children)
+                  </button>
+                )}
+
+              {selectedNode.hasContent && (
+                <button
+                  type="button"
+                  onClick={() => handleClearAndRepaste(selectedNode)}
+                  className="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Clear &amp; Re-Paste Chapter
+                </button>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Stage 2 Batch Chapter Paste Drawer */}
+      {pasteDrawerOpen && (
+        <div
+          onClick={() => setPasteDrawerOpen(false)}
+          role="presentation"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4 cursor-pointer"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Paste Stage 2 Light-Novel Chapters"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-t-3xl sm:rounded-3xl border p-6 shadow-xl max-h-[90dvh] overflow-y-auto cursor-default space-y-4"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2
+                  className="text-lg font-extrabold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  Paste Light-Novel Chapter Batch (Stage 2)
+                </h2>
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Accepts 1 to 3 `===NODE: key===` blocks (~800–1,100 words
+                  each) in one paste.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasteDrawerOpen(false)}
+                className="p-2 rounded-full border cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handlePasteStage2Batch} className="space-y-4">
+              <textarea
+                rows={10}
+                required
+                value={stage2RawInput}
+                onChange={(e) => setStage2RawInput(e.target.value)}
+                placeholder="===NODE: ep_01===&#10;---GK---&#10;---BODY---&#10;### Sub-Topic Heading&#10;Story paragraphs..."
+                className="w-full p-3.5 rounded-xl border text-xs font-mono outline-none"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              />
+
+              {stage2Message && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl border text-xs font-bold"
+                  style={{
+                    borderColor:
+                      stage2Message.type === "error"
+                        ? "var(--accent-curiosity)"
+                        : "var(--accent-mastery)",
+                    color:
+                      stage2Message.type === "error"
+                        ? "var(--accent-curiosity)"
+                        : "var(--accent-mastery)",
+                  }}
+                >
+                  {stage2Message.text}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="w-full py-3 px-4 rounded-xl font-bold text-sm text-white cursor-pointer"
+                style={{
+                  backgroundColor: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Parse &amp; Hydrate Chapters
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/AppShell.tsx" action="update">
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import { SlidersHorizontal, BookOpen, Zap } from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import type { ReaderSettings } from "@/lib/db";
+import {
+  DEFAULT_READER_SETTINGS,
+  applyReaderSettingsToDOM,
+  clearLocalUserWorkspace,
+  computeNextNavVisibility,
+  loadOrCreateReaderSettings,
+  readCachedUser,
+  saveReaderSettings,
+  writeCachedUser,
+} from "@/lib/preferences";
+import { IntroAuthScreen } from "@/components/IntroAuthScreen";
+import { BottomNavBar } from "@/components/BottomNavBar";
+import { PreferencesDrawer } from "@/components/PreferencesDrawer";
+import { PlanStudio } from "@/components/PlanStudio";
+
+export function AppShell() {
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [bootStatus, setBootStatus] = useState<"checking" | "ready">(
+    "checking"
+  );
+  const [settings, setSettings] = useState<ReaderSettings>(
+    DEFAULT_READER_SETTINGS
+  );
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [navVisible, setNavVisible] = useState(true);
+  const lastScrollYRef = useRef(0);
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function initialize() {
+      const localPrefs = await loadOrCreateReaderSettings();
+      if (mounted) {
+        setSettings(localPrefs);
+        applyReaderSettingsToDOM(localPrefs);
+      }
+
+      const cached = readCachedUser();
+      if (cached && mounted) {
+        setUser(cached);
+        setBootStatus("ready");
+      }
+
+      try {
+        const res = await fetch("/api/auth/me", { method: "GET" });
+        if (res.status === 401) {
+          await clearLocalUserWorkspace();
+          if (mounted) {
+            setUser(null);
+            setBootStatus("ready");
+          }
+          return;
+        }
+
+        if (res.ok) {
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            user?: PublicUser;
+          };
+          if (data.authenticated && data.user && mounted) {
+            writeCachedUser(data.user);
+            setUser(data.user);
+          }
+        }
+      } catch {
+        // Offline launch: keep cached user so local-first reading continues seamlessly
+      } finally {
+        if (mounted) {
+          setBootStatus("ready");
+        }
+      }
+    }
+
+    initialize();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    function onScroll() {
+      const currentY = window.scrollY;
+      setNavVisible((prevVisible) =>
+        computeNextNavVisibility({
+          previousScrollY: lastScrollYRef.current,
+          currentScrollY: currentY,
+          currentlyVisible: prevVisible,
+        })
+      );
+      lastScrollYRef.current = currentY;
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  async function handleSelectTab(tab: ReaderSettings["lastTab"]) {
+    setNavVisible(true);
+    const updated = await saveReaderSettings({ lastTab: tab });
+    setSettings(updated);
+  }
+
+  async function handleUpdateSettings(
+    partial: Partial<Omit<ReaderSettings, "id">>
+  ) {
+    const updated = await saveReaderSettings(partial);
+    setSettings(updated);
+  }
+
+  function handleAuthenticated(authedUser: PublicUser) {
+    writeCachedUser(authedUser);
+    setUser(authedUser);
+  }
+
+  async function handleLogout() {
+    setPrefsOpen(false);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore offline network error during logout
+    }
+    await clearLocalUserWorkspace();
+    setUser(null);
+  }
+
+  if (bootStatus === "checking" && !user) {
+    return <div className="min-h-dvh" />;
+  }
+
+  if (!user) {
+    return <IntroAuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  const containerMaxWidth =
+    settings.lastTab === "plan" ? "max-w-5xl" : "max-w-2xl";
+
+  return (
+    <div className="min-h-dvh flex flex-col pb-24">
+      <header
+        className="sticky top-0 z-30 border-b backdrop-blur-md px-5 py-3.5 flex items-center justify-between"
+        style={{
+          backgroundColor:
+            "color-mix(in srgb, var(--bg-canvas) 88%, transparent)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="flex items-center gap-2.5">
+          <span
+            className="text-lg font-extrabold tracking-tight"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            ScrollNovel
+          </span>
+          <span
+            className="text-xs px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider border"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {settings.lastTab}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setPrefsOpen(true)}
+          aria-label="Open Reader Preferences"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          Reader
+        </button>
+      </header>
+
+      <main className={`flex-1 w-full ${containerMaxWidth} mx-auto px-5 pt-6`}>
+        {settings.lastTab === "plan" && <PlanStudio user={user} />}
+
+        {settings.lastTab === "home" && (
+          <section
+            className="rounded-2xl border p-6"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-center gap-2.5 mb-2">
+              <BookOpen
+                className="w-5 h-5"
+                style={{ color: "var(--accent-mastery)" }}
+              />
+              <h2
+                className="text-xl font-extrabold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                Welcome back, @{user.username}
+              </h2>
+            </div>
+            <p
+              className="text-sm leading-relaxed mb-4"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Your Active Learning Paths appear pinned here on top, while Paused
+              Paths rest quietly at the bottom. Head to <strong>Plan</strong> to
+              architect your first prerequisite DAG!
+            </p>
+            <button
+              type="button"
+              onClick={() => handleSelectTab("plan")}
+              className="px-4 py-2.5 rounded-xl font-bold text-sm text-white cursor-pointer"
+              style={{
+                backgroundColor: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              Open Plan Studio &rarr;
+            </button>
+          </section>
+        )}
+
+        {settings.lastTab === "feed" && (
+          <section className="story-reader py-2">
+            <div
+              className="rounded-2xl border p-5 mb-6"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex items-center gap-2 mb-2">
+                <Zap
+                  className="w-4 h-4"
+                  style={{ color: "var(--accent-curiosity)" }}
+                />
+                <span
+                  className="text-xs font-bold uppercase tracking-wider"
+                  style={{
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Intrigue Preview
+                </span>
+              </div>
+              <p className="font-bold text-lg mb-0">
+                Why do 30-second text snippets break your focus right as your
+                imagination warms up?
+              </p>
+            </div>
+
+            <h3>Typography &amp; Scroll Calibration Preview</h3>
+            <p>
+              Tap <strong>Reader</strong> in the top-right corner to switch
+              between Warm Parchment and Midnight Ink, or calibrate your
+              personal reading speed across Literata, Merriweather, Inter, and
+              Atkinson Hyperlegible.
+            </p>
+          </section>
+        )}
+      </main>
+
+      <PreferencesDrawer
+        open={prefsOpen}
+        onClose={() => setPrefsOpen(false)}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        user={user}
+        onLogout={handleLogout}
+      />
+
+      <BottomNavBar
+        activeTab={settings.lastTab}
+        onSelectTab={handleSelectTab}
+        visible={navVisible}
+      />
+    </div>
+  );
+}
+</file>
+
+<file path="tests/plan-studio.test.ts" action="create">
+import "fake-indexeddb/auto";
+import { describe, it, expect } from "vitest";
+import {
+  buildStage1BlueprintPrompt,
+  buildStage2BatchPrompt,
+  parseStage1Blueprint,
+  parseStage2Episodes,
+  pickNextNodesForBatchPrompt,
+} from "@/lib/llm-pipeline";
+import type { LocalConceptNode } from "@/lib/db";
+
+const FENCE = "`".repeat(3);
+
+describe("Milestone 3 — Stage 1 Blueprint Prompt & Kahn Cycle Validator (Plan 03 TEST-1)", () => {
+  it("UC-1 & EC-1: extracts JSON wrapped in LLM markdown fences + chatter and validates DAG structure", () => {
+    const prompt = buildStage1BlueprintPrompt({
+      targetOutcome: "Master Raft Consensus",
+      baselineGk: ["TCP", "JSON"],
+    });
+    expect(prompt).toContain("Master Raft Consensus");
+    expect(prompt).toContain("TCP, JSON");
+
+    const wrappedReply = [
+      "Here is your tailored DAG blueprint!",
+      `${FENCE}json`,
+      JSON.stringify({
+        pathTitle: "Distributed Consensus with Raft",
+        nodes: [
+          {
+            nodeKey: "ep_01",
+            microTitle: "Split-Brain Nightmares",
+            coreConcept: "Why two leaders corrupt state",
+            intrigueQuestion: "What happens when a cut cable makes two servers think they are king?",
+            prerequisites: [],
+          },
+          {
+            nodeKey: "ep_02",
+            microTitle: "Randomized Election Timers",
+            coreConcept: "Breaking symmetry without a central clock",
+            intrigueQuestion: "How can rolling dice elect a leader faster than a strict schedule?",
+            prerequisites: ["ep_01"],
+          },
+        ],
+      }),
+      FENCE,
+      "Let me know when you want Stage 2!",
+    ].join("\n");
+
+    const res = parseStage1Blueprint(wrappedReply);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.pathTitle).toBe("Distributed Consensus with Raft");
+      expect(res.data.nodes).toHaveLength(2);
+      expect(res.data.nodes.prerequisites).toEqual(["ep_01"]);
+    }
+  });
+
+  it("EC-1: rejects circular prerequisite loops (A -> B -> C -> A) and unknown nodeKeys", () => {
+    const cyclic = JSON.stringify({
+      pathTitle: "Cyclic Broken Graph",
+      nodes: [
+        {
+          nodeKey: "a",
+          microTitle: "Node A",
+          coreConcept: "Concept A",
+          intrigueQuestion: "Q A?",
+          prerequisites: ["c"],
+        },
+        {
+          nodeKey: "b",
+          microTitle: "Node B",
+          coreConcept: "Concept B",
+          intrigueQuestion: "Q B?",
+          prerequisites: ["a"],
+        },
+        {
+          nodeKey: "c",
+          microTitle: "Node C",
+          coreConcept: "Concept C",
+          intrigueQuestion: "Q C?",
+          prerequisites: ["b"],
+        },
+      ],
+    });
+
+    const cycleRes = parseStage1Blueprint(cyclic);
+    expect(cycleRes.ok).toBe(false);
+    if (!cycleRes.ok) {
+      expect(cycleRes.error.toLowerCase()).toContain("circular");
+    }
+
+    const missingRef = JSON.stringify({
+      pathTitle: "Missing Ref",
+      nodes: [
+        {
+          nodeKey: "ep_01",
+          microTitle: "Node 1",
+          coreConcept: "C1",
+          intrigueQuestion: "Q1?",
+          prerequisites: ["ghost_node"],
+        },
+      ],
+    });
+    const missingRes = parseStage1Blueprint(missingRef);
+    expect(missingRes.ok).toBe(false);
+    if (!missingRes.ok) {
+      expect(missingRes.error).toContain("ghost_node");
+    }
+  });
+});
+
+describe("Milestone 3 — Stage 2 Batch Picker & Crash-Proof Delimiter Parser (UC-3, UC-4, EC-2)", () => {
+  it("UC-3: picks up to 3 unlocked content-empty nodes prioritized by downstream child count", () => {
+    const now = new Date().toISOString();
+    const nodes: LocalConceptNode[] = [
+      {
+        id: "1",
+        nodeKey: "root_leaf",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Standalone Side Topic",
+        coreConcept: "No children",
+        intrigueQuestion: "Q?",
+        prerequisites: [],
+        status: "unlocked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "2",
+        nodeKey: "root_hub",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Core Bottleneck Concept",
+        coreConcept: "Unlocks 2 children",
+        intrigueQuestion: "Q?",
+        prerequisites: [],
+        status: "unlocked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "3",
+        nodeKey: "child_1",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Child 1",
+        coreConcept: "C1",
+        intrigueQuestion: "Q?",
+        prerequisites: ["root_hub"],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "4",
+        nodeKey: "child_2",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Child 2",
+        coreConcept: "C2",
+        intrigueQuestion: "Q?",
+        prerequisites: ["child_1"],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ];
+
+    const picked = pickNextNodesForBatchPrompt(nodes, 3);
+    expect(picked.map((n) => n.nodeKey)).toEqual(["root_hub", "root_leaf"]);
+
+    const stage2Prompt = buildStage2BatchPrompt({
+      pathTitle: "Systems",
+      targetOutcome: "Distributed Systems",
+      completedTitles: [],
+      targetNodes: picked,
+    });
+    expect(stage2Prompt).toContain("800 to 1,100 words");
+    expect(stage2Prompt).toContain("### Clear Curiosity Sub-Heading");
+    expect(stage2Prompt).toContain("===NODE:");
+  });
+
+  it("UC-4 & EC-2: parses multi-node delimiter output with unescaped quotes, ### headings, empty GK, Twist, and Check", () => {
+    const rawBatch = [
+      "===NODE: ep_01===",
+      "---GK---",
+      "",
+      "---BODY---",
+      "### The Midnight Split-Brain Crash",
+      '"Wait," the on-call engineer whispered, staring at two green primary dashboards at 2:14 AM. Both database nodes swore **they alone held the crown**, accepting conflicting bank transfers while the underwater fiber line lay severed.',
+      "",
+      "### Why Majority Quorums Save the Kingdom",
+      "Instead of trusting heartbeats alone, Raft demands a strict **majority quorum** of `(N / 2) + 1` votes before any leader can commit a single write to disk.",
+      "---TWIST---",
+      "TYPE: real_world_disaster",
+      'TEXT: Adding a 4th server to a 3-server cluster actually makes availability WORSE—both 3-node and 4-node clusters can only survive 1 dead server, yet 4 servers give you 33% more hardware that can fail!',
+      "---CHECK---",
+      "QUESTION: How many node failures can a 4-node Raft cluster tolerate while keeping a majority quorum?",
+      "OPTION_A: 0 failures",
+      "OPTION_B: 1 failure",
+      "OPTION_C: 2 failures",
+      "OPTION_D: 3 failures",
+      "ANSWER: B",
+      "===END_NODE===",
+      "",
+      "===NODE: ep_02===",
+      "---GK---",
+      "- Quorum: The minimum majority of servers required to agree on an action.",
+      "---BODY---",
+      "### Rolling Dice to Silence Election Ties",
+      "When three followers wake up at the exact same millisecond, they all vote for themselves and deadlock—unless each server picks a **randomized timeout between 150ms and 300ms** before campaigning.",
+      "---TWIST---",
+      "TYPE: counterintuitive_fact",
+      "TEXT: Pure randomness solves distributed symmetry faster than deterministic priority tables whenever network latency fluctuates.",
+      "---CHECK---",
+      "QUESTION: What prevents repeated split votes during Raft leader elections?",
+      "OPTION_A: Larger disk buffers",
+      "OPTION_B: Randomized election timeouts",
+      "ANSWER: B",
+      "===END_NODE===",
+    ].join("\n");
+
+    const res = parseStage2Episodes(rawBatch, new Set(["ep_01", "ep_02"]));
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.episodes).toHaveLength(2);
+
+      // Chapter 1: empty GK -> [], preserves dialogue quotes & ### headings
+      expect(res.episodes[0].nodeKey).toBe("ep_01");
+      expect(res.episodes[0].gkNotes).toEqual([]);
+      expect(res.episodes[0].bodyMarkdown).toContain(
+        "### The Midnight Split-Brain Crash"
+      );
+      expect(res.episodes[0].bodyMarkdown).toContain('"Wait,"');
+      expect(res.episodes[0].twistType).toBe("real_world_disaster");
+      expect(res.episodes[0].closingCheck?.correctIndex).toBe(1);
+
+      // Chapter 2: populated GK -> 1 clean item
+      expect(res.episodes.gkNotes).toHaveLength(1);
+      expect(res.episodes.gkNotes[0]).toContain("Quorum:");
+    }
+  });
+});
+</file>
+
+<command cwd="." reason="TEST-1: Run full Vitest suite across Milestones 1, 2, and 3 (excluding .bridge backups)">
+npm test
+</command>
+
+<command cwd="." reason="TEST-2: Verify strict TypeScript compilation and full Next.js 16 production build">
+npx tsc --noEmit && npm run build
+</command>
+
+<request_files>
+  <path>plans/02-auth-and-app-shell.md</path>
+  <path>plans/03-plan-tab-dag-llm-studio.md</path>
+  <path>plans/04-local-first-sync-engine.md</path>
+</request_files>
+
+<patch_complete />

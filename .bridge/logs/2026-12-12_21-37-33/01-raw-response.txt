@@ -1,0 +1,582 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Fix rollback by removing protected .env creation (keeping .env.example only) and initialize Phase 1 foundation: description.md, plans/01-foundation-prisma-supabase-pwa.md, Prisma v6 schema + singleton, Supabase SSR/Browser clients, Dexie.js IndexedDB store, standalone PWA manifest + icon, and Warm Parchment / Dimmed Midnight Ink reader typography.
+</summary>
+
+<file path="description.md" action="create">
+# ScrollNovel — Light-Novel Flow Learning PWA
+
+## Vision & Core Problem Solved
+ScrollNovel replaces mindless short-form video scrolling (TikTok, Reels, YouTube Shorts) with unbroken **4–5 minute (800–1,100 word) Light-Novel learning chapters**. Users generate structured curricula at **$0 API cost** by copying tailored prompts into ChatGPT Web or Gemini Web and pasting the output back into the app.
+
+## Core Architecture
+- **Framework:** Next.js 16 (App Router, TypeScript, Tailwind CSS v4) configured as an installable standalone Mobile-First PWA.
+- **Database & ORM:** Supabase PostgreSQL managed entirely via **Prisma ORM** (`prisma/schema.prisma`), paired with **Supabase Auth** (Google OAuth & Email/Password).
+- **Local-First Engine:** **Dexie.js (`IndexedDB`)** caches active Paths, DAG states, and ready Episodes on-device for `<5ms` zero-spinner transitions on mobile, syncing silently to Prisma/Supabase in the background.
+- **DAG Engine:** **React Flow (`@xyflow/react`) + Dagre** (lazy-loaded inside `Plan`) enforces topological prerequisite ("GK") ordering so users never hit unexplained concepts.
+
+## 3-Tab Navigation & User Loop
+1. **`Plan` (DAG & Web-LLM Studio):** Add a new Path -> copy Stage 1 Blueprint Prompt -> paste JSON to build the prerequisite DAG -> copy Stage 2 Batch Prompt (3 unlocked nodes at a time, ~3,000 words using crash-proof delimiter tags) -> paste chapters to mark nodes `Ready`.
+2. **`Home` (Focused Path Hub):** Pinned Active Paths at the top (`isPaused = false`) with fuel badges (`Ready` count) and `Resume Last Read` pill; Paused Paths sink to the bottom and are excluded from `Feed`. Clicking a Path opens the exact next incomplete/in-progress lesson at `lastParagraphIndex` with a slide-out checklist menu.
+3. **`Feed` (Continuous Boredom Stream):** Full-screen (`100dvh`) vertical stream interleaving unlocked `Ready` chapters across unpaused Paths. Shows Pre-Read Intrigue Question + optional `gkNotes` + unbroken 800–1,100w prose with bold `###` sub-headings and Twist callouts. End-of-chapter Q&A can be toggled OFF for pure continuous scrolling (auto-completing at 90% scroll depth + 45s dwell).
+
+## Evidence-Based UI/UX Principles
+- **Polarity:** Warm Light-Novel Parchment (`#F6F1E7` canvas, `#1F2124` ink) default for Positive Polarity comprehension speed; OS-aware Dimmed Midnight Ink (`#12141A` canvas, `#DED9CE` ink) for dark bedrooms.
+- **Typography:** 4-font individual speed switcher (*Literata*, *Merriweather*, *Inter*, *Atkinson Hyperlegible*) + *Plus Jakarta Sans* bold `###` sub-headings; `18.5px–20px` size, `1.5` line-height, `52ch` max-width, `+0.015em` letter-spacing, zero half-word Bionic bolding.
+</file>
+
+<file path="plans/01-foundation-prisma-supabase-pwa.md" action="create">
+# Plan 01: Foundation — Prisma ORM, Supabase Auth, Dexie Local Cache & PWA UI Base
+
+## Goals
+Establish the complete data, ORM, offline-cache, and visual foundation for ScrollNovel before building the Auth, `Plan`, `Home`, and `Feed` screens.
+
+## Scope & Architecture
+1. **Prisma v6 + Supabase Postgres (`prisma/schema.prisma`, `lib/prisma.ts`):**
+   - Models: `Path`, `ConceptNode` (with `@@unique([pathId, nodeKey])` to prevent cross-path LLM ID collisions), and `Episode`.
+   - Configured with `url = env("DATABASE_URL")` (Transaction Pooler port 6543) and `directUrl = env("DIRECT_URL")` (Direct/Session port 5432 for `prisma db push`).
+2. **Supabase SSR Auth Clients (`lib/supabase/client.ts`, `lib/supabase/server.ts`):**
+   - Browser and async Next.js 16 cookie-based server clients.
+3. **Dexie.js Local-First Store (`lib/db.ts`):**
+   - Mirrors `Path`, `ConceptNode`, `Episode`, and `ReaderSettings` in `IndexedDB` plus `recomputePathUnlocks()` topological DAG unlocker.
+4. **Standalone PWA & Evidence-Based Typography (`app/manifest.ts`, `public/icon.svg`, `app/globals.css`, `app/layout.tsx`):**
+   - Loads *Literata*, *Merriweather*, *Inter*, *Atkinson Hyperlegible*, and *Plus Jakarta Sans* (`###` sub-headings) with Warm Parchment & Dimmed Midnight Ink tokens.
+
+## Edge Cases Handled
+- Two separate Paths generating identical LLM node keys (`ep_01`) will not collide thanks to UUID primary keys + `@@unique([pathId, nodeKey])`.
+- Next.js hot-reload connection exhaustion prevented via global Prisma singleton (`lib/prisma.ts`).
+- Mobile dynamic browser bars handled via `100dvh` and `viewportFit: "cover"`.
+
+## Checklist
+- [ ] Install Prisma, Supabase SSR, Dexie, React Flow, Dagre, and Lucide dependencies
+- [ ] Generate Prisma Client cleanly (`npx prisma generate`)
+- [ ] Pass strict TypeScript compilation (`npx tsc --noEmit`)
+- [ ] Push Prisma schema to live Supabase database (`npx prisma db push`) once user creates `.env` from `.env.example`
+</file>
+
+<file path="package.json" action="update">
+{
+  "name": "scroll-novel-learn",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "prisma generate && next build",
+    "start": "next start",
+    "lint": "eslint",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
+    "db:studio": "prisma studio"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^1.1.4",
+    "@prisma/client": "^6.6.0",
+    "@supabase/ssr": "^0.6.1",
+    "@supabase/supabase-js": "^2.49.4",
+    "@xyflow/react": "^12.6.0",
+    "dexie": "^4.0.11",
+    "dexie-react-hooks": "^1.1.7",
+    "lucide-react": "^0.511.0",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.1",
+    "prisma": "^6.6.0",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  }
+}
+</file>
+
+<file path=".env.example" action="create">
+# Copy this file to .env manually, then paste your 4 real Supabase credentials below:
+
+# 1. Supabase Auth Keys (Supabase Dashboard -> Project Settings -> Data API / API Keys)
+NEXT_PUBLIC_SUPABASE_URL="https://YOUR_PROJECT_REF.supabase.co"
+NEXT_PUBLIC_SUPABASE_ANON_KEY="YOUR_SUPABASE_ANON_PUBLIC_KEY"
+
+# 2. Prisma Database Connections (Supabase Dashboard -> Connect -> ORMs -> Prisma)
+# Transaction Pooler (Port 6543 - must end with ?pgbouncer=true)
+DATABASE_URL="postgresql://postgres.YOUR_PROJECT_REF:YOUR_DB_PASSWORD@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?pgbouncer=true"
+
+# Session Pooler or Direct Connection (Port 5432 - used by Prisma for schema push/migrations)
+DIRECT_URL="postgresql://postgres.YOUR_PROJECT_REF:YOUR_DB_PASSWORD@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
+</file>
+
+<file path="prisma/schema.prisma" action="create">
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum NodeStatus {
+  locked
+  unlocked
+  in_progress
+  completed
+  skipped
+}
+
+model Path {
+  id               String        @id @default(uuid()) @db.Uuid
+  userId           String        @map("user_id") @db.Uuid
+  title            String
+  targetOutcome    String        @map("target_outcome")
+  baselineGk       Json          @default("[]") @map("baseline_gk")
+  isPaused         Boolean       @default(false) @map("is_paused")
+  lastActiveNodeId String?       @map("last_active_node_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  nodes            ConceptNode[]
+  episodes         Episode[]
+
+  @@index([userId, isPaused])
+  @@map("paths")
+}
+
+model ConceptNode {
+  id                 String     @id @default(uuid()) @db.Uuid
+  nodeKey            String     @map("node_key")
+  userId             String     @map("user_id") @db.Uuid
+  pathId             String     @map("path_id") @db.Uuid
+  microTitle         String     @map("micro_title")
+  coreConcept        String     @map("core_concept")
+  intrigueQuestion   String     @map("intrigue_question")
+  prerequisites      Json       @default("[]")
+  status             NodeStatus @default(locked)
+  hasContent         Boolean    @default(false) @map("has_content")
+  lastParagraphIndex Int        @default(0) @map("last_paragraph_index")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+
+  path               Path       @relation(fields: [pathId], references: [id], onDelete: Cascade)
+  episode            Episode?
+
+  @@unique([pathId, nodeKey])
+  @@index([pathId, status])
+  @@index([userId])
+  @@map("concept_nodes")
+}
+
+model Episode {
+  nodeId       String      @id @map("node_id") @db.Uuid
+  userId       String      @map("user_id") @db.Uuid
+  pathId       String      @map("path_id") @db.Uuid
+  gkNotes      Json        @default("[]") @map("gk_notes")
+  bodyMarkdown String      @map("body_markdown") @db.Text
+  twistType    String?     @map("twist_type")
+  twistCallout String?     @map("twist_callout") @db.Text
+  closingCheck Json?       @map("closing_check")
+  wordCount    Int         @default(0) @map("word_count")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+
+  node         ConceptNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  path         Path        @relation(fields: [pathId], references: [id], onDelete: Cascade)
+
+  @@index([pathId])
+  @@index([userId])
+  @@map("episodes")
+}
+</file>
+
+<file path="lib/prisma.ts" action="create">
+import { PrismaClient } from "@prisma/client";
+
+const globalForPrisma = globalThis as unknown as {
+  prisma: PrismaClient | undefined;
+};
+
+export const prisma =
+  globalForPrisma.prisma ??
+  new PrismaClient({
+    log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
+  });
+
+if (process.env.NODE_ENV !== "production") {
+  globalForPrisma.prisma = prisma;
+}
+</file>
+
+<file path="lib/supabase/client.ts" action="create">
+import { createBrowserClient } from "@supabase/ssr";
+
+export function createClient() {
+  return createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  );
+}
+</file>
+
+<file path="lib/supabase/server.ts" action="create">
+import { createServerClient } from "@supabase/ssr";
+import { cookies } from "next/headers";
+
+export async function createClient() {
+  const cookieStore = await cookies();
+
+  return createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll();
+        },
+        setAll(cookiesToSet) {
+          try {
+            cookiesToSet.forEach(({ name, value, options }) =>
+              cookieStore.set(name, value, options)
+            );
+          } catch {
+            // Safe to ignore when called inside a React Server Component render
+          }
+        },
+      },
+    }
+  );
+}
+</file>
+
+<file path="lib/db.ts" action="create">
+import Dexie, { type EntityTable } from "dexie";
+
+export type LocalNodeStatus =
+  | "locked"
+  | "unlocked"
+  | "in_progress"
+  | "completed"
+  | "skipped";
+
+export interface LocalPath {
+  id: string;
+  userId: string;
+  title: string;
+  targetOutcome: string;
+  baselineGk: string[];
+  isPaused: boolean;
+  lastActiveNodeId?: string | null;
+  updatedAt: string;
+}
+
+export interface LocalConceptNode {
+  id: string;
+  nodeKey: string;
+  userId: string;
+  pathId: string;
+  microTitle: string;
+  coreConcept: string;
+  intrigueQuestion: string;
+  prerequisites: string[]; // Array of nodeKey strings within the same Path
+  status: LocalNodeStatus;
+  hasContent: boolean;
+  lastParagraphIndex: number;
+  updatedAt: string;
+}
+
+export interface ClosingCheck {
+  question: string;
+  options: string[];
+  correctIndex: number;
+}
+
+export interface LocalEpisode {
+  nodeId: string;
+  userId: string;
+  pathId: string;
+  gkNotes: string[];
+  bodyMarkdown: string;
+  twistType?: string | null;
+  twistCallout?: string | null;
+  closingCheck?: ClosingCheck | null;
+  wordCount: number;
+  updatedAt: string;
+}
+
+export interface ReaderSettings {
+  id: string; // Always "default"
+  theme: "system" | "parchment" | "midnight";
+  fontFamily: "literata" | "merriweather" | "inter" | "atkinson";
+  enableClosingQA: boolean;
+  lastTab: "plan" | "home" | "feed";
+}
+
+class ScrollLearnDB extends Dexie {
+  paths!: EntityTable<LocalPath, "id">;
+  conceptNodes!: EntityTable<LocalConceptNode, "id">;
+  episodes!: EntityTable<LocalEpisode, "nodeId">;
+  settings!: EntityTable<ReaderSettings, "id">;
+
+  constructor() {
+    super("ScrollLearnDB");
+    this.version(1).stores({
+      paths: "id, userId, isPaused, updatedAt",
+      conceptNodes: "id, [pathId+nodeKey], pathId, status, hasContent, [pathId+status]",
+      episodes: "nodeId, pathId, updatedAt",
+      settings: "id",
+    });
+  }
+}
+
+export const db = new ScrollLearnDB();
+
+/**
+ * Recomputes topological DAG unlocks for a Path: unlocks any locked node
+ * whose prerequisite nodeKeys are all 'completed' or 'skipped'.
+ */
+export async function recomputePathUnlocks(pathId: string): Promise<LocalConceptNode[]> {
+  const nodes = await db.conceptNodes.where("pathId").equals(pathId).toArray();
+  const doneKeys = new Set(
+    nodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.nodeKey)
+  );
+
+  const newlyUnlocked: LocalConceptNode[] = [];
+  for (const node of nodes) {
+    if (node.status === "locked") {
+      const allPrereqsMet = node.prerequisites.every((reqKey) =>
+        doneKeys.has(reqKey)
+      );
+      if (allPrereqsMet) {
+        newlyUnlocked.push({
+          ...node,
+          status: "unlocked",
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  if (newlyUnlocked.length > 0) {
+    await db.conceptNodes.bulkPut(newlyUnlocked);
+  }
+
+  return newlyUnlocked;
+}
+</file>
+
+<file path="public/icon.svg" action="create">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#12141A"/>
+  <rect x="96" y="88" width="320" height="336" rx="28" fill="#F6F1E7"/>
+  <rect x="136" y="144" width="16" height="44" rx="4" fill="#D95D39"/>
+  <rect x="168" y="152" width="192" height="28" rx="8" fill="#1F2124"/>
+  <rect x="136" y="216" width="240" height="16" rx="6" fill="#6E6A61"/>
+  <rect x="136" y="252" width="220" height="16" rx="6" fill="#6E6A61"/>
+  <rect x="136" y="288" width="240" height="16" rx="6" fill="#6E6A61"/>
+  <circle cx="364" cy="364" r="24" fill="#2E7D5B"/>
+</svg>
+</file>
+
+<file path="app/manifest.ts" action="create">
+import type { MetadataRoute } from "next";
+
+export default function manifest(): MetadataRoute.Manifest {
+  return {
+    name: "ScrollNovel — Flow Learning",
+    short_name: "ScrollNovel",
+    description: "Light-novel flow learning powered by DAGs and Web LLMs.",
+    start_url: "/",
+    display: "standalone",
+    orientation: "portrait",
+    background_color: "#F6F1E7",
+    theme_color: "#F6F1E7",
+    icons: [
+      {
+        src: "/icon.svg",
+        sizes: "any",
+        type: "image/svg+xml",
+        purpose: "any",
+      },
+    ],
+  };
+}
+</file>
+
+<file path="app/globals.css" action="update">
+@import "tailwindcss";
+
+:root,
+[data-theme="parchment"] {
+  --bg-canvas: #F6F1E7;
+  --bg-card: #EFE8D8;
+  --text-body: #1F2124;
+  --text-muted: #6E6A61;
+  --accent-curiosity: #D95D39;
+  --accent-mastery: #2E7D5B;
+  --border-subtle: #DFD6C3;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="parchment"]) {
+    --bg-canvas: #12141A;
+    --bg-card: #1A1D26;
+    --text-body: #DED9CE;
+    --text-muted: #8A93A2;
+    --accent-curiosity: #F59E0B;
+    --accent-mastery: #10B981;
+    --border-subtle: #272B38;
+  }
+}
+
+[data-theme="midnight"] {
+  --bg-canvas: #12141A;
+  --bg-card: #1A1D26;
+  --text-body: #DED9CE;
+  --text-muted: #8A93A2;
+  --accent-curiosity: #F59E0B;
+  --accent-mastery: #10B981;
+  --border-subtle: #272B38;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-body);
+  min-height: 100dvh;
+  overscroll-behavior-y: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Evidence-Based Light-Novel Trance Reader */
+.story-reader {
+  font-size: clamp(18.5px, 2.2vw, 20px);
+  line-height: 1.5;
+  max-width: 52ch;
+  letter-spacing: 0.015em;
+  margin-inline: auto;
+  padding-inline: 20px;
+}
+
+.story-reader p {
+  margin-bottom: 1.15em;
+}
+
+.story-reader h3 {
+  font-family: var(--font-heading), sans-serif;
+  font-weight: 800;
+  font-size: 1.22rem;
+  line-height: 1.3;
+  margin-top: 2.2em;
+  margin-bottom: 0.6em;
+  padding-left: 0.65rem;
+  border-left: 3px solid var(--accent-curiosity);
+}
+</file>
+
+<file path="app/layout.tsx" action="update">
+import type { Metadata, Viewport } from "next";
+import {
+  Literata,
+  Merriweather,
+  Inter,
+  Atkinson_Hyperlegible,
+  Plus_Jakarta_Sans,
+} from "next/font/google";
+import "./globals.css";
+
+const literata = Literata({
+  subsets: ["latin"],
+  variable: "--font-literata",
+  display: "swap",
+});
+
+const merriweather = Merriweather({
+  subsets: ["latin"],
+  weight: ["400", "700"],
+  variable: "--font-merriweather",
+  display: "swap",
+});
+
+const inter = Inter({
+  subsets: ["latin"],
+  variable: "--font-inter",
+  display: "swap",
+});
+
+const atkinson = Atkinson_Hyperlegible({
+  subsets: ["latin"],
+  weight: ["400", "700"],
+  variable: "--font-atkinson",
+  display: "swap",
+});
+
+const jakarta = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["600", "700", "800"],
+  variable: "--font-heading",
+  display: "swap",
+});
+
+export const metadata: Metadata = {
+  title: "ScrollNovel — Flow Learning",
+  description: "Light-novel flow learning powered by DAGs and Web LLMs.",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "ScrollNovel",
+  },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  viewportFit: "cover",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#F6F1E7" },
+    { media: "(prefers-color-scheme: dark)", color: "#12141A" },
+  ],
+};
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html
+      lang="en"
+      className={`${literata.variable} ${merriweather.variable} ${inter.variable} ${atkinson.variable} ${jakarta.variable} h-full antialiased`}
+    >
+      <body
+        className="min-h-dvh flex flex-col"
+        style={{ fontFamily: "var(--font-literata), Georgia, serif" }}
+      >
+        {children}
+      </body>
+    </html>
+  );
+}
+</file>
+
+<command cwd="." reason="Install Prisma v6, Supabase SSR, Dexie, React Flow, Dagre, and Lucide dependencies">
+npm install
+</command>
+
+<command cwd="." reason="Generate Prisma TypeScript client cross-platform without requiring .env on disk yet">
+node -e "process.env.DATABASE_URL ||= 'postgresql://postgres:pass@localhost:6543/postgres?pgbouncer=true'; process.env.DIRECT_URL ||= 'postgresql://postgres:pass@localhost:5432/postgres'; require('child_process').execSync('npx prisma generate', { stdio: 'inherit' })"
+</command>
+
+<command cwd="." reason="Verify zero TypeScript compilation errors across all foundation files">
+npx tsc --noEmit
+</command>
+
+<request_files>
+  <path>plans/01-foundation-prisma-supabase-pwa.md</path>
+</request_files>
+
+<patch_complete />

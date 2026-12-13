@@ -1,0 +1,96 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum NodeStatus {
+  locked
+  unlocked
+  in_progress
+  completed
+  skipped
+}
+
+model User {
+  id           String        @id @default(uuid()) @db.Uuid
+  username     String        @unique
+  email        String?       @unique
+  passwordHash String        @map("password_hash")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  paths        Path[]
+  nodes        ConceptNode[]
+  episodes     Episode[]
+
+  @@map("users")
+}
+
+model Path {
+  id               String        @id @default(uuid()) @db.Uuid
+  userId           String        @map("user_id") @db.Uuid
+  title            String
+  targetOutcome    String        @map("target_outcome")
+  baselineGk       Json          @default("[]") @map("baseline_gk")
+  isPaused         Boolean       @default(false) @map("is_paused")
+  lastActiveNodeId String?       @map("last_active_node_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  user             User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nodes            ConceptNode[]
+  episodes         Episode[]
+
+  @@index([userId, isPaused])
+  @@map("paths")
+}
+
+model ConceptNode {
+  id                 String     @id @default(uuid()) @db.Uuid
+  nodeKey            String     @map("node_key")
+  userId             String     @map("user_id") @db.Uuid
+  pathId             String     @map("path_id") @db.Uuid
+  microTitle         String     @map("micro_title")
+  coreConcept        String     @map("core_concept")
+  intrigueQuestion   String     @map("intrigue_question")
+  prerequisites      Json       @default("[]")
+  status             NodeStatus @default(locked)
+  hasContent         Boolean    @default(false) @map("has_content")
+  lastParagraphIndex Int        @default(0) @map("last_paragraph_index")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+
+  user               User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  path               Path       @relation(fields: [pathId], references: [id], onDelete: Cascade)
+  episode            Episode?
+
+  @@unique([pathId, nodeKey])
+  @@index([pathId, status])
+  @@index([userId])
+  @@map("concept_nodes")
+}
+
+model Episode {
+  nodeId       String      @id @map("node_id") @db.Uuid
+  userId       String      @map("user_id") @db.Uuid
+  pathId       String      @map("path_id") @db.Uuid
+  gkNotes      Json        @default("[]") @map("gk_notes")
+  bodyMarkdown String      @map("body_markdown") @db.Text
+  twistType    String?     @map("twist_type")
+  twistCallout String?     @map("twist_callout") @db.Text
+  closingCheck Json?       @map("closing_check")
+  wordCount    Int         @default(0) @map("word_count")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  node         ConceptNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  path         Path        @relation(fields: [pathId], references: [id], onDelete: Cascade)
+
+  @@index([pathId])
+  @@index([userId])
+  @@map("episodes")
+}

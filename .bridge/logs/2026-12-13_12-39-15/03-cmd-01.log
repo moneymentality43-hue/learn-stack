@@ -1,0 +1,83 @@
+Command   : npm test && npx tsc --noEmit && npm run lint && npm run build
+CWD       : .
+Reason    : Run full Vitest suite, TypeScript check, ESLint, and Next.js 16.5 production build
+Status    : executed
+Exit Code : 0
+Timed Out : false
+Duration  : 14322 ms
+------------------------------------------------------------
+
+> scroll-novel-learn@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/personal/scroll-novel-learn[39m
+
+ [32m✓[39m tests/plan-studio.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m tests/feed-stream.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 24[2mms[22m[39m
+ [32m✓[39m tests/likes-and-feed-v2.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+ [32m✓[39m tests/sync-engine.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m✓[39m tests/v2-schema-prompts-sync.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 52[2mms[22m[39m
+ [32m✓[39m tests/card-deck.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+ [32m✓[39m tests/home-and-reader.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m tests/foundation.test.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 698[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 1 — Custom JWT & Password Security (lib/auth.ts)[2m > [22mUC-2: hashes passwords securely and verifies matching vs non-matching inputs [33m 675[2mms[22m[39m
+ [32m✓[39m tests/auth-and-shell.test.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 1062[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)[2m > [22mUC-1, UC-2 & EC-2: allows login via username OR email, rejects bad password, verifies /me, and clears cookie on logout [33m 774[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m9 passed[39m[22m[90m (9)[39m
+[2m      Tests [22m [1m[32m35 passed[39m[22m[90m (35)[39m
+[2m   Start at [22m 12:39:18
+[2m   Duration [22m 1.71s[2m (transform 364ms, setup 0ms, collect 1.72s, tests 1.90s, environment 1ms, prepare 820ms)[22m
+
+
+> scroll-novel-learn@0.1.0 lint
+> eslint
+
+
+> scroll-novel-learn@0.1.0 build
+> prisma generate && next build
+
+Environment variables loaded from .env
+Prisma schema loaded from prisma\schema.prisma
+
+✔ Generated Prisma Client (v6.19.3) to .\node_modules\@prisma\client in 240ms
+
+Start by importing your Prisma Client (See: https://pris.ly/d/importing-client)
+
+Tip: Want to turn off tips and other hints? https://pris.ly/tip-4-nohints
+
+[1m[38;2;173;127;168m▲ Next.js 16.5.1[39m[22m (Turbopack)
+- Environments: .env
+[32m[1m✓[22m[39m Running next.config.ts took 61ms
+- Cache Components enabled
+- Partial Prefetching enabled
+- Experiments (use with caution):
+  [1m✓[22m agentFeedback
+
+[37m[1m [22m[39m Creating an optimized production build ...
+[32m[1m✓[22m[39m Compiled successfully in 660ms
+[37m[1m [22m[39m Running TypeScript ...
+[37m[1m [22m[39m Finished TypeScript in 2.3s ...
+[37m[1m [22m[39m Collecting page data using 7 workers ...
+[37m[1m [22m[39m Generating static pages using 7 workers (0/10) ...
+[37m[1m [22m[39m Generating static pages using 7 workers (2/10) 
+[37m[1m [22m[39m Generating static pages using 7 workers (4/10) 
+[37m[1m [22m[39m Generating static pages using 7 workers (7/10) 
+[32m[1m✓[22m[39m Generating static pages using 7 workers (10/10) in 225ms
+[37m[1m [22m[39m Finalizing page optimization ...
+
+[4mRoute (app)[24m
+┌ ○ /
+├ ○ /_not-found
+├ ƒ /api/auth/login
+├ ƒ /api/auth/logout
+├ ƒ /api/auth/me
+├ ƒ /api/auth/signup
+├ ƒ /api/sync
+└ ○ /manifest.webmanifest
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

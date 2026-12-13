@@ -1,0 +1,8 @@
+Command   : npx prisma generate
+CWD       : .
+Reason    : Generate Prisma TypeScript client from prisma/schema.prisma
+Status    : skipped
+Exit Code : null
+Timed Out : false
+Duration  : 0 ms
+------------------------------------------------------------

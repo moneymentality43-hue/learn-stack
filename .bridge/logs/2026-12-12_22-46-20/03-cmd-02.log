@@ -1,0 +1,24 @@
+Command   : npx tsc --noEmit && npm run build
+CWD       : .
+Reason    : TEST-2: Verify strict TypeScript compilation and full Next.js 16 production build
+Status    : executed
+Exit Code : 2
+Timed Out : false
+Duration  : 2857 ms
+------------------------------------------------------------
+lib/llm-pipeline.ts(405,43): error TS2339: Property 'trim' does not exist on type 'RegExpMatchArray'.
+lib/llm-pipeline.ts(408,30): error TS2339: Property 'trim' does not exist on type 'RegExpMatchArray'.
+lib/llm-pipeline.ts(429,12): error TS2339: Property 'trim' does not exist on type 'RegExpMatchArray'.
+lib/llm-pipeline.ts(430,12): error TS2339: Property 'trim' does not exist on type 'RegExpMatchArray'.
+lib/llm-pipeline.ts(431,24): error TS2339: Property 'trim' does not exist on type 'RegExpMatchArray'.
+lib/llm-pipeline.ts(432,24): error TS2339: Property 'trim' does not exist on type 'RegExpMatchArray'.
+lib/llm-pipeline.ts(434,40): error TS2339: Property 'toUpperCase' does not exist on type 'RegExpMatchArray'.
+lib/llm-pipeline.ts(440,24): error TS2339: Property 'trim' does not exist on type 'RegExpMatchArray'.
+lib/llm-pipeline.ts(471,27): error TS2339: Property 'trim' does not exist on type 'RegExpExecArray'.
+lib/llm-pipeline.ts(499,48): error TS2339: Property 'trim' does not exist on type 'RegExpMatchArray'.
+lib/llm-pipeline.ts(507,46): error TS2345: Argument of type 'RegExpMatchArray' is not assignable to parameter of type 'string'.
+lib/llm-pipeline.ts(509,27): error TS2345: Argument of type 'RegExpMatchArray' is not assignable to parameter of type 'string'.
+lib/llm-pipeline.ts(511,57): error TS2345: Argument of type 'RegExpMatchArray' is not assignable to parameter of type 'string'.
+tests/plan-studio.test.ts(54,29): error TS2339: Property 'prerequisites' does not exist on type 'BlueprintNodeSpec[]'.
+tests/plan-studio.test.ts(244,27): error TS2339: Property 'gkNotes' does not exist on type 'ParsedEpisodeItem[]'.
+tests/plan-studio.test.ts(245,27): error TS2339: Property 'gkNotes' does not exist on type 'ParsedEpisodeItem[]'.

@@ -1,0 +1,54 @@
+{
+  "runId": "2026-12-13_16-08-49",
+  "timestamp": "2026-12-13T10:38:51.100Z",
+  "summary": "Fix all 6 repository audit issues:\n1. Guard /api/sync child mutations against deleted parent Paths/Nodes (preventing P2003 500 outbox deadlocks) and add snapshotIds delta pruning + authoritative Mark Unread sync across devices in lib/prisma-sync-store.ts and lib/sync-client.ts.\n2. Re-lock untouched dependent child nodes in recomputePathUnlocks() (lib/db.ts) when a parent prerequisite is marked Unread.\n3. Scope SVG arrowhead marker IDs via useId() in ArchitectureFlowPlayer.tsx so multiple diagrams on Stage 2 never collide.\n4. Replace 700 lines of dead V1 TranceReader code with a clean **bold** + `inline code` chip formatter, fix Stage 3 \"Swipe Left <-\" hints, and remove the dead V1 Q&A toggle from PreferencesDrawer.tsx.\n5. Add automated regression suite in tests/repo-audit-hardening.test.ts.",
+  "entries": [
+    {
+      "path": "lib/db.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/db.ts"
+    },
+    {
+      "path": "lib/prisma-sync-store.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/prisma-sync-store.ts"
+    },
+    {
+      "path": "lib/sync-client.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/sync-client.ts"
+    },
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/TranceReader.tsx"
+    },
+    {
+      "path": "components/visuals/ArchitectureFlowPlayer.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/visuals/ArchitectureFlowPlayer.tsx"
+    },
+    {
+      "path": "components/Stage3QuestionCard.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/Stage3QuestionCard.tsx"
+    },
+    {
+      "path": "components/PreferencesDrawer.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/PreferencesDrawer.tsx"
+    },
+    {
+      "path": "tests/repo-audit-hardening.test.ts",
+      "action": "create",
+      "existedBefore": false
+    }
+  ]
+}

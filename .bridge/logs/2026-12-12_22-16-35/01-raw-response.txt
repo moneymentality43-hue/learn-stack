@@ -1,0 +1,1868 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Mark verified Plan 01 checkboxes complete ([x]) and implement Milestone 2 (Plan 02): add normalized username/email Auth service (lib/auth-service.ts), /api/auth/{signup,login,logout,me} Next.js Route Handlers with 30-day httpOnly cookies, local-first Reader Preferences + <0.3s cached session bypass (lib/preferences.ts), IntroAuthScreen, PreferencesDrawer (Theme, 4-Font Speed Switcher, Q&A Toggle, Sign Out), auto-hiding safe-area BottomNavBar (Plan | Home | Feed), AppShell, and comprehensive Vitest route/scroll tests.
+</summary>
+
+<file path="plans/01-foundation-prisma-supabase-pwa.md" action="update">
+# Plan 01: Foundation — Prisma ORM, Custom JWT Auth, Vitest, Dexie Cache & PWA Base
+
+## Goal
+**Execution Order: Milestone 1 of 6 (Implement FIRST — No Dependencies).**
+Replace leftover Supabase Auth files with Custom JWT Auth (`jose` + `bcryptjs`) backed by a Prisma `User` model (`username` + optional `email` + `passwordHash`), configure Vitest for automated verification, and verify Dexie.js `IndexedDB` topological unlocking, PWA manifest, and evidence-based typography.
+
+## Use Cases
+- [x] UC-1: Prisma schema defines `User`, `Path`, `ConceptNode` (`@@unique([pathId, nodeKey])`), and `Episode` using `DATABASE_URL` (`:6543`) and `DIRECT_URL` (`:5432`), with `@supabase/*` dependencies and `lib/supabase/*` completely removed.
+- [x] UC-2: `lib/auth.ts` hashes/verifies passwords with `bcryptjs` and signs/verifies 30-day `httpOnly` HS256 JWT tokens (`userId`, `username`, `email`) via `jose`.
+- [x] UC-3: `lib/db.ts` provides `Dexie.js` local tables (`paths`, `conceptNodes`, `episodes`, `settings`) and `recomputePathUnlocks()` to unlock nodes once all `prerequisites` are `completed` or `skipped`.
+- [x] UC-4: `app/layout.tsx`, `app/globals.css`, and `app/manifest.ts` configure the 4 speed-calibrated fonts (*Literata*, *Merriweather*, *Inter*, *Atkinson Hyperlegible*) + *Plus Jakarta Sans* bold `###` headings and Warm Parchment / Dimmed Midnight Ink themes.
+
+## Edge Cases
+- [x] EC-1: Two different Paths containing identical LLM-generated `nodeKey` values (e.g., `"ep_01"`) do not collide in PostgreSQL or `IndexedDB` thanks to UUID primary keys + `[pathId+nodeKey]` compound uniqueness.
+- [x] EC-2: Tampered, expired, or malformed JWT strings passed to `verifySessionToken()` return `null` cleanly without throwing unhandled exceptions.
+- [x] EC-3: Protected `.env` file is never modified by automated scripts; `.env.example` documents `DATABASE_URL`, `DIRECT_URL`, and `JWT_SECRET`.
+
+## Verification Tests (Required Before Checking Off)
+- [x] TEST-1: `npm test` (Vitest) passes unit tests for `lib/auth.ts` (password hash/verify + valid/tampered JWT verification) and `recomputePathUnlocks()` DAG unlocking logic.
+- [x] TEST-2: `npx prisma generate` and `npx tsc --noEmit` succeed with zero errors.
+- [x] TEST-3: `npm run db:push` (`npx prisma db push`) syncs `users`, `paths`, `concept_nodes`, and `episodes` tables to live Supabase PostgreSQL once `.env` is populated.
+
+## Status
+- Verified Live: [x]
+</file>
+
+<file path="lib/auth.ts" action="update">
+import { SignJWT, jwtVerify } from "jose";
+import bcrypt from "bcryptjs";
+import { cookies } from "next/headers";
+import type { NextResponse } from "next/server";
+
+export const SESSION_COOKIE_NAME = "scrollnovel_session";
+export const SESSION_DURATION_SECONDS = 60 * 60 * 24 * 30; // 30 days
+
+export interface SessionPayload {
+  userId: string;
+  username: string;
+  email?: string | null;
+}
+
+export function getJwtSecretKey(): Uint8Array {
+  const secret =
+    process.env.JWT_SECRET ||
+    "scrollnovel-dev-fallback-secret-change-me-in-env";
+  return new TextEncoder().encode(secret);
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, 12);
+}
+
+export async function verifyPassword(
+  password: string,
+  hash: string
+): Promise<boolean> {
+  return bcrypt.compare(password, hash);
+}
+
+export async function signSessionToken(
+  payload: SessionPayload
+): Promise<string> {
+  return new SignJWT({
+    userId: payload.userId,
+    username: payload.username,
+    email: payload.email ?? null,
+  })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime("30d")
+    .sign(getJwtSecretKey());
+}
+
+export async function verifySessionToken(
+  token: string
+): Promise<SessionPayload | null> {
+  if (!token || typeof token !== "string") {
+    return null;
+  }
+
+  try {
+    const { payload } = await jwtVerify(token, getJwtSecretKey(), {
+      algorithms: ["HS256"],
+    });
+    if (
+      typeof payload.userId === "string" &&
+      payload.userId.length > 0 &&
+      typeof payload.username === "string" &&
+      payload.username.length > 0
+    ) {
+      return {
+        userId: payload.userId,
+        username: payload.username,
+        email: typeof payload.email === "string" ? payload.email : null,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function attachSessionCookie(
+  response: NextResponse,
+  payload: SessionPayload
+): Promise<void> {
+  const token = await signSessionToken(payload);
+  response.cookies.set(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: SESSION_DURATION_SECONDS,
+  });
+}
+
+export function expireSessionCookie(response: NextResponse): void {
+  response.cookies.set(SESSION_COOKIE_NAME, "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 0,
+  });
+}
+
+export async function setSessionCookie(payload: SessionPayload): Promise<void> {
+  const token = await signSessionToken(payload);
+  const cookieStore = await cookies();
+  cookieStore.set(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: SESSION_DURATION_SECONDS,
+  });
+}
+
+export async function clearSessionCookie(): Promise<void> {
+  const cookieStore = await cookies();
+  cookieStore.delete(SESSION_COOKIE_NAME);
+}
+
+export async function getSession(): Promise<SessionPayload | null> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) return null;
+  return verifySessionToken(token);
+}
+</file>
+
+<file path="lib/auth-service.ts" action="create">
+import { hashPassword, verifyPassword } from "@/lib/auth";
+
+export interface AuthUserRecord {
+  id: string;
+  username: string;
+  email: string | null;
+  passwordHash: string;
+}
+
+export interface PublicUser {
+  id: string;
+  username: string;
+  email: string | null;
+}
+
+export interface UserStore {
+  findByUsername(username: string): Promise<AuthUserRecord | null>;
+  findByEmail(email: string): Promise<AuthUserRecord | null>;
+  findByIdentifier(identifier: string): Promise<AuthUserRecord | null>;
+  findById(id: string): Promise<AuthUserRecord | null>;
+  createUser(data: {
+    username: string;
+    email: string | null;
+    passwordHash: string;
+  }): Promise<AuthUserRecord>;
+}
+
+export type AuthServiceResult =
+  | { ok: true; status: number; user: PublicUser }
+  | { ok: false; status: number; error: string };
+
+const USERNAME_REGEX = /^[a-z0-9_.-]{3,30}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function toPublicUser(record: AuthUserRecord): PublicUser {
+  return {
+    id: record.id,
+    username: record.username,
+    email: record.email,
+  };
+}
+
+export async function registerUserWithStore(
+  input: {
+    username?: unknown;
+    email?: unknown;
+    password?: unknown;
+  },
+  store: UserStore
+): Promise<AuthServiceResult> {
+  const rawUsername =
+    typeof input.username === "string" ? input.username.trim().toLowerCase() : "";
+  const rawEmail =
+    typeof input.email === "string" && input.email.trim().length > 0
+      ? input.email.trim().toLowerCase()
+      : null;
+  const rawPassword = typeof input.password === "string" ? input.password : "";
+
+  if (!USERNAME_REGEX.test(rawUsername)) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        "Username must be 3–30 characters using letters, numbers, dots, hyphens, or underscores.",
+    };
+  }
+
+  if (rawEmail !== null && !EMAIL_REGEX.test(rawEmail)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Please enter a valid email address or leave email blank.",
+    };
+  }
+
+  if (rawPassword.length < 8) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Password must be at least 8 characters long.",
+    };
+  }
+
+  const existingUsername = await store.findByUsername(rawUsername);
+  if (existingUsername) {
+    return {
+      ok: false,
+      status: 409,
+      error: "That username is already taken. Try another one.",
+    };
+  }
+
+  if (rawEmail !== null) {
+    const existingEmail = await store.findByEmail(rawEmail);
+    if (existingEmail) {
+      return {
+        ok: false,
+        status: 409,
+        error: "An account with that email already exists.",
+      };
+    }
+  }
+
+  const passwordHash = await hashPassword(rawPassword);
+  const created = await store.createUser({
+    username: rawUsername,
+    email: rawEmail,
+    passwordHash,
+  });
+
+  return {
+    ok: true,
+    status: 201,
+    user: toPublicUser(created),
+  };
+}
+
+export async function loginUserWithStore(
+  input: {
+    identifier?: unknown;
+    password?: unknown;
+  },
+  store: UserStore
+): Promise<AuthServiceResult> {
+  const identifier =
+    typeof input.identifier === "string"
+      ? input.identifier.trim().toLowerCase()
+      : "";
+  const password = typeof input.password === "string" ? input.password : "";
+
+  if (!identifier || !password) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Please enter your email or username and password.",
+    };
+  }
+
+  const user = await store.findByIdentifier(identifier);
+  if (!user) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Invalid username/email or password.",
+    };
+  }
+
+  const valid = await verifyPassword(password, user.passwordHash);
+  if (!valid) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Invalid username/email or password.",
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    user: toPublicUser(user),
+  };
+}
+</file>
+
+<file path="lib/prisma-user-store.ts" action="create">
+import { prisma } from "@/lib/prisma";
+import type { UserStore } from "@/lib/auth-service";
+
+export const prismaUserStore: UserStore = {
+  async findByUsername(username: string) {
+    return prisma.user.findUnique({ where: { username } });
+  },
+  async findByEmail(email: string) {
+    return prisma.user.findUnique({ where: { email } });
+  },
+  async findByIdentifier(identifier: string) {
+    if (identifier.includes("@")) {
+      return prisma.user.findUnique({ where: { email: identifier } });
+    }
+    return prisma.user.findFirst({
+      where: {
+        OR: [{ username: identifier }, { email: identifier }],
+      },
+    });
+  },
+  async findById(id: string) {
+    return prisma.user.findUnique({ where: { id } });
+  },
+  async createUser(data) {
+    return prisma.user.create({ data });
+  },
+};
+</file>
+
+<file path="app/api/auth/signup/route.ts" action="create">
+import { type NextRequest, NextResponse } from "next/server";
+import { attachSessionCookie } from "@/lib/auth";
+import { registerUserWithStore, type UserStore } from "@/lib/auth-service";
+import { prismaUserStore } from "@/lib/prisma-user-store";
+
+export async function handleSignup(
+  request: NextRequest,
+  store: UserStore = prismaUserStore
+): Promise<NextResponse> {
+  try {
+    const body = (await request.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    const result = await registerUserWithStore(body, store);
+
+    if (!result.ok) {
+      return NextResponse.json(
+        { error: result.error },
+        { status: result.status }
+      );
+    }
+
+    const response = NextResponse.json({ user: result.user }, { status: 201 });
+    await attachSessionCookie(response, {
+      userId: result.user.id,
+      username: result.user.username,
+      email: result.user.email,
+    });
+    return response;
+  } catch (err: unknown) {
+    // Handle race-condition unique constraint violations safely without leaking stack traces
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "code" in err &&
+      (err as { code?: string }).code === "P2002"
+    ) {
+      return NextResponse.json(
+        { error: "That username or email is already registered." },
+        { status: 409 }
+      );
+    }
+    return NextResponse.json(
+      { error: "Unable to create account right now. Please try again." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request: NextRequest): Promise<NextResponse> {
+  return handleSignup(request);
+}
+</file>
+
+<file path="app/api/auth/login/route.ts" action="create">
+import { type NextRequest, NextResponse } from "next/server";
+import { attachSessionCookie } from "@/lib/auth";
+import { loginUserWithStore, type UserStore } from "@/lib/auth-service";
+import { prismaUserStore } from "@/lib/prisma-user-store";
+
+export async function handleLogin(
+  request: NextRequest,
+  store: UserStore = prismaUserStore
+): Promise<NextResponse> {
+  try {
+    const body = (await request.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    const result = await loginUserWithStore(body, store);
+
+    if (!result.ok) {
+      return NextResponse.json(
+        { error: result.error },
+        { status: result.status }
+      );
+    }
+
+    const response = NextResponse.json({ user: result.user }, { status: 200 });
+    await attachSessionCookie(response, {
+      userId: result.user.id,
+      username: result.user.username,
+      email: result.user.email,
+    });
+    return response;
+  } catch {
+    return NextResponse.json(
+      { error: "Unable to sign in right now. Please try again." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request: NextRequest): Promise<NextResponse> {
+  return handleLogin(request);
+}
+</file>
+
+<file path="app/api/auth/logout/route.ts" action="create">
+import { NextResponse } from "next/server";
+import { expireSessionCookie } from "@/lib/auth";
+
+export async function handleLogout(): Promise<NextResponse> {
+  const response = NextResponse.json({ ok: true }, { status: 200 });
+  expireSessionCookie(response);
+  return response;
+}
+
+export async function POST(): Promise<NextResponse> {
+  return handleLogout();
+}
+</file>
+
+<file path="app/api/auth/me/route.ts" action="create">
+import { type NextRequest, NextResponse } from "next/server";
+import {
+  SESSION_COOKIE_NAME,
+  expireSessionCookie,
+  verifySessionToken,
+} from "@/lib/auth";
+import { toPublicUser, type UserStore } from "@/lib/auth-service";
+import { prismaUserStore } from "@/lib/prisma-user-store";
+
+export async function handleMe(
+  request: NextRequest,
+  store: UserStore = prismaUserStore
+): Promise<NextResponse> {
+  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) {
+    return NextResponse.json({ authenticated: false }, { status: 401 });
+  }
+
+  const session = await verifySessionToken(token);
+  if (!session) {
+    const res = NextResponse.json({ authenticated: false }, { status: 401 });
+    expireSessionCookie(res);
+    return res;
+  }
+
+  try {
+    const dbUser = await store.findById(session.userId);
+    if (!dbUser) {
+      const res = NextResponse.json({ authenticated: false }, { status: 401 });
+      expireSessionCookie(res);
+      return res;
+    }
+
+    return NextResponse.json(
+      { authenticated: true, user: toPublicUser(dbUser) },
+      { status: 200 }
+    );
+  } catch {
+    // Fallback to verified JWT claims if transient DB hiccup occurs
+    return NextResponse.json(
+      {
+        authenticated: true,
+        user: {
+          id: session.userId,
+          username: session.username,
+          email: session.email ?? null,
+        },
+      },
+      { status: 200 }
+    );
+  }
+}
+
+export async function GET(request: NextRequest): Promise<NextResponse> {
+  return handleMe(request);
+}
+</file>
+
+<file path="lib/preferences.ts" action="create">
+import { db, type ReaderSettings } from "@/lib/db";
+import type { PublicUser } from "@/lib/auth-service";
+
+export const CACHED_USER_STORAGE_KEY = "scrollnovel_cached_user_v1";
+
+export const DEFAULT_READER_SETTINGS: ReaderSettings = {
+  id: "default",
+  theme: "parchment",
+  fontFamily: "literata",
+  enableClosingQA: false,
+  lastTab: "home",
+};
+
+export const FONT_FAMILY_CSS_MAP: Record<
+  ReaderSettings["fontFamily"],
+  string
+> = {
+  literata: "var(--font-literata), Georgia, serif",
+  merriweather: "var(--font-merriweather), Georgia, serif",
+  inter: "var(--font-inter), system-ui, sans-serif",
+  atkinson: "var(--font-atkinson), system-ui, sans-serif",
+};
+
+export function applyReaderSettingsToDOM(settings: ReaderSettings): void {
+  if (typeof document === "undefined") return;
+
+  const root = document.documentElement;
+  if (settings.theme === "system") {
+    root.removeAttribute("data-theme");
+  } else {
+    root.setAttribute("data-theme", settings.theme);
+  }
+
+  document.body.style.fontFamily = FONT_FAMILY_CSS_MAP[settings.fontFamily];
+}
+
+export async function loadOrCreateReaderSettings(): Promise<ReaderSettings> {
+  const existing = await db.settings.get("default");
+  if (existing) {
+    return existing;
+  }
+  await db.settings.put(DEFAULT_READER_SETTINGS);
+  return DEFAULT_READER_SETTINGS;
+}
+
+export async function saveReaderSettings(
+  partial: Partial<Omit<ReaderSettings, "id">>
+): Promise<ReaderSettings> {
+  const current = await loadOrCreateReaderSettings();
+  const updated: ReaderSettings = {
+    ...current,
+    ...partial,
+    id: "default",
+  };
+  await db.settings.put(updated);
+  applyReaderSettingsToDOM(updated);
+  return updated;
+}
+
+export function readCachedUser(): PublicUser | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(CACHED_USER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PublicUser>;
+    if (
+      typeof parsed.id === "string" &&
+      typeof parsed.username === "string"
+    ) {
+      return {
+        id: parsed.id,
+        username: parsed.username,
+        email: typeof parsed.email === "string" ? parsed.email : null,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedUser(user: PublicUser | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!user) {
+      window.localStorage.removeItem(CACHED_USER_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(CACHED_USER_STORAGE_KEY, JSON.stringify(user));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function clearLocalUserWorkspace(): Promise<void> {
+  writeCachedUser(null);
+  await Promise.all([
+    db.paths.clear(),
+    db.conceptNodes.clear(),
+    db.episodes.clear(),
+  ]);
+}
+
+/**
+ * Pure helper for scroll-direction nav bar auto-hiding (tested in Vitest).
+ */
+export function computeNextNavVisibility(params: {
+  previousScrollY: number;
+  currentScrollY: number;
+  currentlyVisible: boolean;
+  hideThresholdPx?: number;
+  showThresholdPx?: number;
+}): boolean {
+  const {
+    previousScrollY,
+    currentScrollY,
+    currentlyVisible,
+    hideThresholdPx = 12,
+    showThresholdPx = 6,
+  } = params;
+
+  if (currentScrollY <= 24) {
+    return true;
+  }
+
+  const delta = currentScrollY - previousScrollY;
+  if (delta >= hideThresholdPx) {
+    return false;
+  }
+  if (delta <= -showThresholdPx) {
+    return true;
+  }
+  return currentlyVisible;
+}
+</file>
+
+<file path="components/IntroAuthScreen.tsx" action="create">
+"use client";
+
+import React, { useState } from "react";
+import { BookOpen, Sparkles, Eye, EyeOff, ArrowRight } from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+
+interface IntroAuthScreenProps {
+  onAuthenticated: (user: PublicUser) => void;
+}
+
+export function IntroAuthScreen({ onAuthenticated }: IntroAuthScreenProps) {
+  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [identifier, setIdentifier] = useState("");
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+
+    try {
+      const endpoint =
+        mode === "login" ? "/api/auth/login" : "/api/auth/signup";
+      const payload =
+        mode === "login"
+          ? { identifier, password }
+          : { username, email: email.trim() || undefined, password };
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        user?: PublicUser;
+        error?: string;
+      };
+
+      if (!res.ok || !data.user) {
+        setError(data.error || "Authentication failed. Please check your inputs.");
+        setSubmitting(false);
+        return;
+      }
+
+      onAuthenticated(data.user);
+    } catch {
+      setError("Network error. Please check your connection and try again.");
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <main className="min-h-dvh flex flex-col justify-center px-5 py-10">
+      <div className="w-full max-w-md mx-auto">
+        {/* Branded Intro Header */}
+        <div className="flex flex-col items-center text-center mb-8">
+          <div
+            className="w-16 h-16 rounded-2xl flex items-center justify-center shadow-sm mb-4 border"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <BookOpen
+              className="w-8 h-8"
+              style={{ color: "var(--accent-curiosity)" }}
+            />
+          </div>
+
+          <div
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium mb-3 border"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <Sparkles
+              className="w-3.5 h-3.5"
+              style={{ color: "var(--accent-curiosity)" }}
+            />
+            Light-Novel Flow Learning
+          </div>
+
+          <h1
+            className="text-3xl font-extrabold tracking-tight mb-2"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            ScrollNovel
+          </h1>
+          <p
+            className="text-sm leading-relaxed max-w-xs"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Replace fragmented 30-second doomscrolling with unbroken 5-minute
+            curiosity chapters powered by your own Web LLM.
+          </p>
+        </div>
+
+        {/* Auth Card */}
+        <div
+          className="rounded-2xl p-6 border shadow-sm"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          {/* Mode Switcher */}
+          <div
+            className="grid grid-cols-2 p-1 rounded-xl mb-6 border"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setMode("login");
+                setError(null);
+              }}
+              className="py-2 text-sm font-bold rounded-lg transition-all cursor-pointer"
+              style={{
+                backgroundColor:
+                  mode === "login" ? "var(--bg-card)" : "transparent",
+                color:
+                  mode === "login" ? "var(--text-body)" : "var(--text-muted)",
+              }}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode("signup");
+                setError(null);
+              }}
+              className="py-2 text-sm font-bold rounded-lg transition-all cursor-pointer"
+              style={{
+                backgroundColor:
+                  mode === "signup" ? "var(--bg-card)" : "transparent",
+                color:
+                  mode === "signup" ? "var(--text-body)" : "var(--text-muted)",
+              }}
+            >
+              Create Account
+            </button>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {mode === "login" ? (
+              <div>
+                <label
+                  htmlFor="auth-identifier"
+                  className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                  style={{
+                    color: "var(--text-muted)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Username or Email
+                </label>
+                <input
+                  id="auth-identifier"
+                  type="text"
+                  autoComplete="username"
+                  required
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="e.g. jaideep or you@example.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl border text-base outline-none focus:ring-2"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-body)",
+                  }}
+                />
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label
+                    htmlFor="auth-username"
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    Username
+                  </label>
+                  <input
+                    id="auth-username"
+                    type="text"
+                    autoComplete="username"
+                    required
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="3–30 letters, numbers, or _"
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-base outline-none focus:ring-2"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-body)",
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="auth-email"
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    Email{" "}
+                    <span className="font-normal lowercase">(optional)</span>
+                  </label>
+                  <input
+                    id="auth-email"
+                    type="email"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-base outline-none focus:ring-2"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-body)",
+                    }}
+                  />
+                </div>
+              </>
+            )}
+
+            <div>
+              <label
+                htmlFor="auth-password"
+                className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                style={{
+                  color: "var(--text-muted)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  id="auth-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={
+                    mode === "login" ? "current-password" : "new-password"
+                  }
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 8 characters"
+                  className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border text-base outline-none focus:ring-2"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-body)",
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 cursor-pointer"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {error && (
+              <div
+                role="alert"
+                className="px-3.5 py-2.5 rounded-xl text-sm font-medium border"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--accent-curiosity)",
+                  color: "var(--accent-curiosity)",
+                }}
+              >
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-3 px-4 rounded-xl font-bold text-white flex items-center justify-center gap-2 transition-opacity disabled:opacity-60 cursor-pointer"
+              style={{
+                backgroundColor: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {submitting
+                ? mode === "login"
+                  ? "Signing In..."
+                  : "Creating Account..."
+                : mode === "login"
+                  ? "Enter Your Library"
+                  : "Start Learning"}
+              {!submitting && <ArrowRight className="w-4 h-4" />}
+            </button>
+          </form>
+        </div>
+      </div>
+    </main>
+  );
+}
+</file>
+
+<file path="components/PreferencesDrawer.tsx" action="create">
+"use client";
+
+import React from "react";
+import { X, Sun, Moon, Monitor, LogOut, Check } from "lucide-react";
+import type { ReaderSettings } from "@/lib/db";
+import type { PublicUser } from "@/lib/auth-service";
+import { FONT_FAMILY_CSS_MAP } from "@/lib/preferences";
+
+interface PreferencesDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  settings: ReaderSettings;
+  onUpdateSettings: (partial: Partial<Omit<ReaderSettings, "id">>) => void;
+  user: PublicUser;
+  onLogout: () => void;
+}
+
+const FONT_OPTIONS: Array<{
+  id: ReaderSettings["fontFamily"];
+  label: string;
+  tag: string;
+}> = [
+  { id: "literata", label: "Literata", tag: "Book Serif" },
+  { id: "merriweather", label: "Merriweather", tag: "Crisp Serif" },
+  { id: "inter", label: "Inter", tag: "Clean Sans" },
+  { id: "atkinson", label: "Atkinson", tag: "High Legibility" },
+];
+
+export function PreferencesDrawer({
+  open,
+  onClose,
+  settings,
+  onUpdateSettings,
+  user,
+  onLogout,
+}: PreferencesDrawerProps) {
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4">
+      <div
+        className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl border p-6 shadow-xl max-h-[88dvh] overflow-y-auto"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+          paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 1.5rem)",
+        }}
+      >
+        <div className="flex items-center justify-between mb-6">
+          <div>
+            <h2
+              className="text-lg font-extrabold"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              Reader & Preferences
+            </h2>
+            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+              Signed in as @{user.username}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close preferences"
+            className="p-2 rounded-full border cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* 1. Theme Polarity Selector */}
+        <div className="mb-6">
+          <p
+            className="text-xs font-bold uppercase tracking-wider mb-2.5"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Reading Polarity (Theme)
+          </p>
+          <div className="grid grid-cols-3 gap-2.5">
+            {(
+              [
+                { id: "parchment", label: "Parchment", icon: Sun },
+                { id: "midnight", label: "Midnight", icon: Moon },
+                { id: "system", label: "Auto OS", icon: Monitor },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = settings.theme === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ theme: id })}
+                  className="flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl border text-xs font-bold cursor-pointer transition-all"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: active
+                      ? "var(--accent-curiosity)"
+                      : "var(--border-subtle)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  <Icon
+                    className="w-4 h-4"
+                    style={{
+                      color: active
+                        ? "var(--accent-curiosity)"
+                        : "var(--text-muted)",
+                    }}
+                  />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2. 4-Font Individual Speed Switcher */}
+        <div className="mb-6">
+          <p
+            className="text-xs font-bold uppercase tracking-wider mb-2.5"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Personal Speed Font (+35% WPM Calibrator)
+          </p>
+          <div className="grid grid-cols-2 gap-2.5">
+            {FONT_OPTIONS.map((font) => {
+              const active = settings.fontFamily === font.id;
+              return (
+                <button
+                  key={font.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ fontFamily: font.id })}
+                  className="text-left p-3 rounded-xl border cursor-pointer flex items-center justify-between"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: active
+                      ? "var(--accent-curiosity)"
+                      : "var(--border-subtle)",
+                    fontFamily: FONT_FAMILY_CSS_MAP[font.id],
+                  }}
+                >
+                  <div>
+                    <div className="text-sm font-bold">{font.label}</div>
+                    <div
+                      className="text-xs"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {font.tag}
+                    </div>
+                  </div>
+                  {active && (
+                    <Check
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: "var(--accent-curiosity)" }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 3. Global Closing Q&A Toggle */}
+        <div
+          className="flex items-center justify-between p-4 rounded-xl border mb-6"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="pr-4">
+            <div
+              className="text-sm font-bold"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              End-of-Chapter Closing Q&amp;A
+            </div>
+            <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+              When OFF, crossing 90% scroll depth after 45s auto-completes for
+              unbroken scrolling.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.enableClosingQA}
+            onClick={() =>
+              onUpdateSettings({ enableClosingQA: !settings.enableClosingQA })
+            }
+            className="w-12 h-7 rounded-full p-1 transition-colors shrink-0 cursor-pointer"
+            style={{
+              backgroundColor: settings.enableClosingQA
+                ? "var(--accent-mastery)"
+                : "var(--border-subtle)",
+            }}
+          >
+            <div
+              className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                settings.enableClosingQA ? "translate-x-5" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* 4. Sign Out */}
+        <button
+          type="button"
+          onClick={onLogout}
+          className="w-full py-3 px-4 rounded-xl border font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          <LogOut className="w-4 h-4" />
+          Sign Out (@{user.username})
+        </button>
+      </div>
+    </div>
+  );
+}
+</file>
+
+<file path="components/BottomNavBar.tsx" action="create">
+"use client";
+
+import React from "react";
+import { Compass, BookOpen, Zap } from "lucide-react";
+import type { ReaderSettings } from "@/lib/db";
+
+interface BottomNavBarProps {
+  activeTab: ReaderSettings["lastTab"];
+  onSelectTab: (tab: ReaderSettings["lastTab"]) => void;
+  visible: boolean;
+}
+
+const NAV_ITEMS: Array<{
+  id: ReaderSettings["lastTab"];
+  label: string;
+  icon: typeof Compass;
+}> = [
+  { id: "plan", label: "Plan", icon: Compass },
+  { id: "home", label: "Home", icon: BookOpen },
+  { id: "feed", label: "Feed", icon: Zap },
+];
+
+export function BottomNavBar({
+  activeTab,
+  onSelectTab,
+  visible,
+}: BottomNavBarProps) {
+  return (
+    <nav
+      aria-label="Primary Bottom Navigation"
+      className={`fixed bottom-0 left-0 right-0 z-40 border-t transition-transform duration-300 ${
+        visible ? "translate-y-0" : "translate-y-full"
+      }`}
+      style={{
+        backgroundColor: "var(--bg-card)",
+        borderColor: "var(--border-subtle)",
+        paddingBottom: "env(safe-area-inset-bottom, 0px)",
+      }}
+    >
+      <div className="max-w-xl mx-auto grid grid-cols-3 h-16">
+        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          const active = activeTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onSelectTab(id)}
+              className="flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
+              style={{
+                color: active ? "var(--accent-curiosity)" : "var(--text-muted)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Icon className="w-5 h-5" strokeWidth={active ? 2.5 : 2} />
+              <span className="text-xs font-bold">{label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+</file>
+
+<file path="components/AppShell.tsx" action="create">
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import { SlidersHorizontal, Compass, BookOpen, Zap } from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import type { ReaderSettings } from "@/lib/db";
+import {
+  DEFAULT_READER_SETTINGS,
+  applyReaderSettingsToDOM,
+  clearLocalUserWorkspace,
+  computeNextNavVisibility,
+  loadOrCreateReaderSettings,
+  readCachedUser,
+  saveReaderSettings,
+  writeCachedUser,
+} from "@/lib/preferences";
+import { IntroAuthScreen } from "@/components/IntroAuthScreen";
+import { BottomNavBar } from "@/components/BottomNavBar";
+import { PreferencesDrawer } from "@/components/PreferencesDrawer";
+
+export function AppShell() {
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [bootStatus, setBootStatus] = useState<"checking" | "ready">(
+    "checking"
+  );
+  const [settings, setSettings] = useState<ReaderSettings>(
+    DEFAULT_READER_SETTINGS
+  );
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [navVisible, setNavVisible] = useState(true);
+  const lastScrollYRef = useRef(0);
+
+  // <0.3s Instant Cached Bypass + Background JWT Cookie Verification
+  useEffect(() => {
+    let mounted = true;
+
+    async function initialize() {
+      const localPrefs = await loadOrCreateReaderSettings();
+      if (mounted) {
+        setSettings(localPrefs);
+        applyReaderSettingsToDOM(localPrefs);
+      }
+
+      const cached = readCachedUser();
+      if (cached && mounted) {
+        setUser(cached);
+        setBootStatus("ready");
+      }
+
+      try {
+        const res = await fetch("/api/auth/me", { method: "GET" });
+        if (res.status === 401) {
+          // EC-2: Cookie expired or cleared -> wipe cached state cleanly
+          await clearLocalUserWorkspace();
+          if (mounted) {
+            setUser(null);
+            setBootStatus("ready");
+          }
+          return;
+        }
+
+        if (res.ok) {
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            user?: PublicUser;
+          };
+          if (data.authenticated && data.user && mounted) {
+            writeCachedUser(data.user);
+            setUser(data.user);
+          }
+        }
+      } catch {
+        // Offline launch: keep cached user so local-first reading continues seamlessly
+      } finally {
+        if (mounted) {
+          setBootStatus("ready");
+        }
+      }
+    }
+
+    initialize();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Auto-hide bottom bar when scrolling down inside long chapters; restore on scroll up
+  useEffect(() => {
+    function onScroll() {
+      const currentY = window.scrollY;
+      setNavVisible((prevVisible) =>
+        computeNextNavVisibility({
+          previousScrollY: lastScrollYRef.current,
+          currentScrollY: currentY,
+          currentlyVisible: prevVisible,
+        })
+      );
+      lastScrollYRef.current = currentY;
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  async function handleSelectTab(tab: ReaderSettings["lastTab"]) {
+    setNavVisible(true);
+    const updated = await saveReaderSettings({ lastTab: tab });
+    setSettings(updated);
+  }
+
+  async function handleUpdateSettings(
+    partial: Partial<Omit<ReaderSettings, "id">>
+  ) {
+    const updated = await saveReaderSettings(partial);
+    setSettings(updated);
+  }
+
+  function handleAuthenticated(authedUser: PublicUser) {
+    writeCachedUser(authedUser);
+    setUser(authedUser);
+  }
+
+  async function handleLogout() {
+    setPrefsOpen(false);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore offline network error during logout
+    }
+    await clearLocalUserWorkspace();
+    setUser(null);
+  }
+
+  if (bootStatus === "checking" && !user) {
+    return <div className="min-h-dvh" />;
+  }
+
+  if (!user) {
+    return <IntroAuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  return (
+    <div className="min-h-dvh flex flex-col pb-24">
+      {/* Top Shell Header */}
+      <header
+        className="sticky top-0 z-30 border-b backdrop-blur-md px-5 py-3.5 flex items-center justify-between"
+        style={{
+          backgroundColor: "color-mix(in srgb, var(--bg-canvas) 88%, transparent)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="flex items-center gap-2.5">
+          <span
+            className="text-lg font-extrabold tracking-tight"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            ScrollNovel
+          </span>
+          <span
+            className="text-xs px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider border"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {settings.lastTab}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setPrefsOpen(true)}
+          aria-label="Open Reader Preferences"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          Reader
+        </button>
+      </header>
+
+      {/* Active Tab Surface */}
+      <main className="flex-1 w-full max-w-2xl mx-auto px-5 pt-6">
+        {settings.lastTab === "plan" && (
+          <section
+            className="rounded-2xl border p-6"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-center gap-2.5 mb-2">
+              <Compass
+                className="w-5 h-5"
+                style={{ color: "var(--accent-curiosity)" }}
+              />
+              <h2
+                className="text-xl font-extrabold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                Plan Studio &amp; Prerequisite DAG
+              </h2>
+            </div>
+            <p className="text-sm leading-relaxed" style={{ color: "var(--text-muted)" }}>
+              Create Learning Paths, copy your Stage 1 DAG Blueprint prompt for
+              ChatGPT or Gemini Web, and batch-paste 3 Light-Novel chapters at a
+              time (Milestone 3).
+            </p>
+          </section>
+        )}
+
+        {settings.lastTab === "home" && (
+          <section
+            className="rounded-2xl border p-6"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-center gap-2.5 mb-2">
+              <BookOpen
+                className="w-5 h-5"
+                style={{ color: "var(--accent-mastery)" }}
+              />
+              <h2
+                className="text-xl font-extrabold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                Welcome back, @{user.username}
+              </h2>
+            </div>
+            <p className="text-sm leading-relaxed mb-4" style={{ color: "var(--text-muted)" }}>
+              Your Active Learning Paths appear pinned here on top, while Paused
+              Paths rest quietly at the bottom. Head to{" "}
+              <strong>Plan</strong> to add your first Path!
+            </p>
+            <button
+              type="button"
+              onClick={() => handleSelectTab("plan")}
+              className="px-4 py-2.5 rounded-xl font-bold text-sm text-white cursor-pointer"
+              style={{
+                backgroundColor: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              Open Plan Studio &rarr;
+            </button>
+          </section>
+        )}
+
+        {settings.lastTab === "feed" && (
+          <section className="story-reader py-2">
+            <div
+              className="rounded-2xl border p-5 mb-6"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex items-center gap-2 mb-2">
+                <Zap
+                  className="w-4 h-4"
+                  style={{ color: "var(--accent-curiosity)" }}
+                />
+                <span
+                  className="text-xs font-bold uppercase tracking-wider"
+                  style={{
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Intrigue Preview
+                </span>
+              </div>
+              <p className="font-bold text-lg mb-0">
+                Why do 30-second text snippets break your focus right as your
+                imagination warms up?
+              </p>
+            </div>
+
+            <h3>Typography &amp; Scroll Calibration Preview</h3>
+            <p>
+              Try tapping <strong>Reader</strong> in the top-right corner right
+              now to test switching between Warm Parchment and Midnight Ink, or
+              calibrate your personal reading speed across Literata,
+              Merriweather, Inter, and Atkinson Hyperlegible.
+            </p>
+            <p>
+              Once your first Learning Path is added in Plan Studio, this Feed
+              becomes an endless, zero-menu Light-Novel stream interleaving
+              unlocked chapters across all your active subjects.
+            </p>
+          </section>
+        )}
+      </main>
+
+      <PreferencesDrawer
+        open={prefsOpen}
+        onClose={() => setPrefsOpen(false)}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        user={user}
+        onLogout={handleLogout}
+      />
+
+      <BottomNavBar
+        activeTab={settings.lastTab}
+        onSelectTab={handleSelectTab}
+        visible={navVisible}
+      />
+    </div>
+  );
+}
+</file>
+
+<file path="app/page.tsx" action="update">
+import { AppShell } from "@/components/AppShell";
+
+export default function HomePage() {
+  return <AppShell />;
+}
+</file>
+
+<file path="tests/auth-and-shell.test.ts" action="create">
+import "fake-indexeddb/auto";
+import { describe, it, expect } from "vitest";
+import { NextRequest } from "next/server";
+import type { AuthUserRecord, UserStore } from "@/lib/auth-service";
+import { SESSION_COOKIE_NAME } from "@/lib/auth";
+import { handleSignup } from "@/app/api/auth/signup/route";
+import { handleLogin } from "@/app/api/auth/login/route";
+import { handleLogout } from "@/app/api/auth/logout/route";
+import { handleMe } from "@/app/api/auth/me/route";
+import { computeNextNavVisibility } from "@/lib/preferences";
+
+function createMemoryUserStore(): UserStore {
+  const users: AuthUserRecord[] = [];
+  let seq = 1;
+
+  return {
+    async findByUsername(username) {
+      return users.find((u) => u.username === username) ?? null;
+    },
+    async findByEmail(email) {
+      return users.find((u) => u.email === email) ?? null;
+    },
+    async findByIdentifier(identifier) {
+      return (
+        users.find(
+          (u) => u.username === identifier || u.email === identifier
+        ) ?? null
+      );
+    },
+    async findById(id) {
+      return users.find((u) => u.id === id) ?? null;
+    },
+    async createUser(data) {
+      const created: AuthUserRecord = {
+        id: `00000000-0000-4000-8000-00000000000${seq++}`,
+        username: data.username,
+        email: data.email,
+        passwordHash: data.passwordHash,
+      };
+      users.push(created);
+      return created;
+    },
+  };
+}
+
+function extractSessionCookieValue(setCookieHeader: string | null): string {
+  if (!setCookieHeader) return "";
+  const match = setCookieHeader.match(
+    new RegExp(`${SESSION_COOKIE_NAME}=([^;]+)`)
+  );
+  return match ? match : "";
+}
+
+describe("Milestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)", () => {
+  it("UC-1 & EC-1: normalizes username/email to lowercase, sets httpOnly cookie, and rejects duplicates with 409", async () => {
+    const store = createMemoryUserStore();
+
+    const signupReq = new NextRequest("http://localhost:3000/api/auth/signup", {
+      method: "POST",
+      body: JSON.stringify({
+        username: "  Jaideep_Dev  ",
+        email: "  Jaideep@Example.COM ",
+        password: "super-secret-password",
+      }),
+    });
+
+    const signupRes = await handleSignup(signupReq, store);
+    expect(signupRes.status).toBe(201);
+    const body = (await signupRes.json()) as {
+      user: { username: string; email: string };
+    };
+    expect(body.user.username).toBe("jaideep_dev");
+    expect(body.user.email).toBe("jaideep@example.com");
+
+    const cookieHeader = signupRes.headers.get("set-cookie");
+    expect(cookieHeader).toContain(`${SESSION_COOKIE_NAME}=`);
+    expect(cookieHeader?.toLowerCase()).toContain("httponly");
+
+    // EC-1: Duplicate case-insensitive username -> 409
+    const dupUserReq = new NextRequest("http://localhost:3000/api/auth/signup", {
+      method: "POST",
+      body: JSON.stringify({
+        username: "JAIDEEP_DEV",
+        password: "another-password-123",
+      }),
+    });
+    const dupUserRes = await handleSignup(dupUserReq, store);
+    expect(dupUserRes.status).toBe(409);
+
+    // EC-1: Duplicate case-insensitive email -> 409
+    const dupEmailReq = new NextRequest(
+      "http://localhost:3000/api/auth/signup",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          username: "second_user",
+          email: "jaideep@example.com",
+          password: "another-password-123",
+        }),
+      }
+    );
+    const dupEmailRes = await handleSignup(dupEmailReq, store);
+    expect(dupEmailRes.status).toBe(409);
+  });
+
+  it("UC-1, UC-2 & EC-2: allows login via username OR email, rejects bad password, verifies /me, and clears cookie on logout", async () => {
+    const store = createMemoryUserStore();
+
+    await handleSignup(
+      new NextRequest("http://localhost:3000/api/auth/signup", {
+        method: "POST",
+        body: JSON.stringify({
+          username: "novel_reader",
+          email: "reader@scroll.app",
+          password: "valid-password-99",
+        }),
+      }),
+      store
+    );
+
+    // Login via USERNAME
+    const loginByUser = await handleLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          identifier: "NOVEL_READER",
+          password: "valid-password-99",
+        }),
+      }),
+      store
+    );
+    expect(loginByUser.status).toBe(200);
+
+    // Login via EMAIL
+    const loginByEmail = await handleLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          identifier: "Reader@Scroll.App",
+          password: "valid-password-99",
+        }),
+      }),
+      store
+    );
+    expect(loginByEmail.status).toBe(200);
+    const token = extractSessionCookieValue(
+      loginByEmail.headers.get("set-cookie")
+    );
+    expect(token.length).toBeGreaterThan(20);
+
+    // Reject wrong password -> 401
+    const badLogin = await handleLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          identifier: "novel_reader",
+          password: "wrong-password-00",
+        }),
+      }),
+      store
+    );
+    expect(badLogin.status).toBe(401);
+
+    // Verify /api/auth/me with valid cookie
+    const meOk = await handleMe(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` },
+      }),
+      store
+    );
+    expect(meOk.status).toBe(200);
+    const meData = (await meOk.json()) as {
+      authenticated: boolean;
+      user: { username: string };
+    };
+    expect(meData.authenticated).toBe(true);
+    expect(meData.user.username).toBe("novel_reader");
+
+    // EC-2: Expired/invalid cookie on /api/auth/me -> 401
+    const meInvalid = await handleMe(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=corrupted.jwt.token` },
+      }),
+      store
+    );
+    expect(meInvalid.status).toBe(401);
+
+    // Logout clears session cookie (Max-Age=0)
+    const logoutRes = await handleLogout();
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers.get("set-cookie")).toContain("Max-Age=0");
+  });
+});
+
+describe("Milestone 2 — Bottom Navigation Scroll Auto-Hide (UC-3)", () => {
+  it("hides bottom bar on downward scroll >12px past top zone and reveals on upward scroll", () => {
+    // Near top (<=24px) always visible
+    expect(
+      computeNextNavVisibility({
+        previousScrollY: 0,
+        currentScrollY: 18,
+        currentlyVisible: false,
+      })
+    ).toBe(true);
+
+    // Scrolling down from 100 -> 130 hides bar
+    expect(
+      computeNextNavVisibility({
+        previousScrollY: 100,
+        currentScrollY: 130,
+        currentlyVisible: true,
+      })
+    ).toBe(false);
+
+    // Scrolling up slightly from 130 -> 118 reveals bar
+    expect(
+      computeNextNavVisibility({
+        previousScrollY: 130,
+        currentScrollY: 118,
+        currentlyVisible: false,
+      })
+    ).toBe(true);
+  });
+});
+</file>
+
+<command cwd="." reason="TEST-1: Run Vitest unit & route handler tests for Foundation + Auth & Shell">
+npm test
+</command>
+
+<command cwd="." reason="TEST-2: Verify strict TypeScript compilation and full Next.js 16 production build">
+npx tsc --noEmit && npm run build
+</command>
+
+<request_files>
+  <path>plans/02-auth-and-app-shell.md</path>
+</request_files>
+
+<patch_complete />

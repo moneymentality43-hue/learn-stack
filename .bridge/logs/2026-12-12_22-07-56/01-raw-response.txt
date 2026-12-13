@@ -1,0 +1,587 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Implement Milestone 1 (Plan 01): remove unused Supabase SDK dependencies and lib/supabase/* files, update prisma/schema.prisma with the User model (username + optional email + passwordHash) and foreign keys, add Custom JWT + bcryptjs auth utilities in lib/auth.ts, refine lib/db.ts, configure Vitest + fake-indexeddb unit tests in tests/foundation.test.ts, push the schema to live Supabase Postgres, and run all verification tests.
+</summary>
+
+<file path="package.json" action="update">
+{
+  "name": "scroll-novel-learn",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "prisma generate && next build",
+    "start": "next start",
+    "lint": "eslint",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
+    "db:studio": "prisma studio"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^1.1.4",
+    "@prisma/client": "^6.6.0",
+    "@xyflow/react": "^12.6.0",
+    "bcryptjs": "^2.4.3",
+    "dexie": "^4.0.11",
+    "dexie-react-hooks": "^1.1.7",
+    "jose": "^6.0.10",
+    "lucide-react": "^0.511.0",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.1",
+    "fake-indexeddb": "^6.0.0",
+    "prisma": "^6.6.0",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5",
+    "vitest": "^3.0.8"
+  }
+}
+</file>
+
+<file path="prisma/schema.prisma" action="update">
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum NodeStatus {
+  locked
+  unlocked
+  in_progress
+  completed
+  skipped
+}
+
+model User {
+  id           String        @id @default(uuid()) @db.Uuid
+  username     String        @unique
+  email        String?       @unique
+  passwordHash String        @map("password_hash")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  paths        Path[]
+  nodes        ConceptNode[]
+  episodes     Episode[]
+
+  @@map("users")
+}
+
+model Path {
+  id               String        @id @default(uuid()) @db.Uuid
+  userId           String        @map("user_id") @db.Uuid
+  title            String
+  targetOutcome    String        @map("target_outcome")
+  baselineGk       Json          @default("[]") @map("baseline_gk")
+  isPaused         Boolean       @default(false) @map("is_paused")
+  lastActiveNodeId String?       @map("last_active_node_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  user             User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nodes            ConceptNode[]
+  episodes         Episode[]
+
+  @@index([userId, isPaused])
+  @@map("paths")
+}
+
+model ConceptNode {
+  id                 String     @id @default(uuid()) @db.Uuid
+  nodeKey            String     @map("node_key")
+  userId             String     @map("user_id") @db.Uuid
+  pathId             String     @map("path_id") @db.Uuid
+  microTitle         String     @map("micro_title")
+  coreConcept        String     @map("core_concept")
+  intrigueQuestion   String     @map("intrigue_question")
+  prerequisites      Json       @default("[]")
+  status             NodeStatus @default(locked)
+  hasContent         Boolean    @default(false) @map("has_content")
+  lastParagraphIndex Int        @default(0) @map("last_paragraph_index")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+
+  user               User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  path               Path       @relation(fields: [pathId], references: [id], onDelete: Cascade)
+  episode            Episode?
+
+  @@unique([pathId, nodeKey])
+  @@index([pathId, status])
+  @@index([userId])
+  @@map("concept_nodes")
+}
+
+model Episode {
+  nodeId       String      @id @map("node_id") @db.Uuid
+  userId       String      @map("user_id") @db.Uuid
+  pathId       String      @map("path_id") @db.Uuid
+  gkNotes      Json        @default("[]") @map("gk_notes")
+  bodyMarkdown String      @map("body_markdown") @db.Text
+  twistType    String?     @map("twist_type")
+  twistCallout String?     @map("twist_callout") @db.Text
+  closingCheck Json?       @map("closing_check")
+  wordCount    Int         @default(0) @map("word_count")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  node         ConceptNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  path         Path        @relation(fields: [pathId], references: [id], onDelete: Cascade)
+
+  @@index([pathId])
+  @@index([userId])
+  @@map("episodes")
+}
+</file>
+
+<file path="lib/auth.ts" action="create">
+import { SignJWT, jwtVerify } from "jose";
+import bcrypt from "bcryptjs";
+import { cookies } from "next/headers";
+
+export const SESSION_COOKIE_NAME = "scrollnovel_session";
+const SESSION_DURATION_SECONDS = 60 * 60 * 24 * 30; // 30 days
+
+export interface SessionPayload {
+  userId: string;
+  username: string;
+  email?: string | null;
+}
+
+export function getJwtSecretKey(): Uint8Array {
+  const secret =
+    process.env.JWT_SECRET ||
+    "scrollnovel-dev-fallback-secret-change-me-in-env";
+  return new TextEncoder().encode(secret);
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, 12);
+}
+
+export async function verifyPassword(
+  password: string,
+  hash: string
+): Promise<boolean> {
+  return bcrypt.compare(password, hash);
+}
+
+export async function signSessionToken(
+  payload: SessionPayload
+): Promise<string> {
+  return new SignJWT({
+    userId: payload.userId,
+    username: payload.username,
+    email: payload.email ?? null,
+  })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime("30d")
+    .sign(getJwtSecretKey());
+}
+
+export async function verifySessionToken(
+  token: string
+): Promise<SessionPayload | null> {
+  if (!token || typeof token !== "string") {
+    return null;
+  }
+
+  try {
+    const { payload } = await jwtVerify(token, getJwtSecretKey(), {
+      algorithms: ["HS256"],
+    });
+    if (
+      typeof payload.userId === "string" &&
+      payload.userId.length > 0 &&
+      typeof payload.username === "string" &&
+      payload.username.length > 0
+    ) {
+      return {
+        userId: payload.userId,
+        username: payload.username,
+        email: typeof payload.email === "string" ? payload.email : null,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setSessionCookie(payload: SessionPayload): Promise<void> {
+  const token = await signSessionToken(payload);
+  const cookieStore = await cookies();
+  cookieStore.set(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: SESSION_DURATION_SECONDS,
+  });
+}
+
+export async function clearSessionCookie(): Promise<void> {
+  const cookieStore = await cookies();
+  cookieStore.delete(SESSION_COOKIE_NAME);
+}
+
+export async function getSession(): Promise<SessionPayload | null> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) return null;
+  return verifySessionToken(token);
+}
+</file>
+
+<file path="lib/db.ts" action="update">
+import Dexie, { type EntityTable } from "dexie";
+
+export type LocalNodeStatus =
+  | "locked"
+  | "unlocked"
+  | "in_progress"
+  | "completed"
+  | "skipped";
+
+export interface LocalPath {
+  id: string;
+  userId: string;
+  title: string;
+  targetOutcome: string;
+  baselineGk: string[];
+  isPaused: boolean;
+  lastActiveNodeId?: string | null;
+  updatedAt: string;
+}
+
+export interface LocalConceptNode {
+  id: string;
+  nodeKey: string;
+  userId: string;
+  pathId: string;
+  microTitle: string;
+  coreConcept: string;
+  intrigueQuestion: string;
+  prerequisites: string[]; // Array of nodeKey strings within the same Path
+  status: LocalNodeStatus;
+  hasContent: boolean;
+  lastParagraphIndex: number;
+  updatedAt: string;
+}
+
+export interface ClosingCheck {
+  question: string;
+  options: string[];
+  correctIndex: number;
+}
+
+export interface LocalEpisode {
+  nodeId: string;
+  userId: string;
+  pathId: string;
+  gkNotes: string[];
+  bodyMarkdown: string;
+  twistType?: string | null;
+  twistCallout?: string | null;
+  closingCheck?: ClosingCheck | null;
+  wordCount: number;
+  updatedAt: string;
+}
+
+export interface ReaderSettings {
+  id: string; // Always "default"
+  theme: "system" | "parchment" | "midnight";
+  fontFamily: "literata" | "merriweather" | "inter" | "atkinson";
+  enableClosingQA: boolean;
+  lastTab: "plan" | "home" | "feed";
+}
+
+class ScrollLearnDB extends Dexie {
+  paths!: EntityTable<LocalPath, "id">;
+  conceptNodes!: EntityTable<LocalConceptNode, "id">;
+  episodes!: EntityTable<LocalEpisode, "nodeId">;
+  settings!: EntityTable<ReaderSettings, "id">;
+
+  constructor() {
+    super("ScrollLearnDB");
+    this.version(1).stores({
+      paths: "id, userId, isPaused, updatedAt",
+      conceptNodes:
+        "id, &[pathId+nodeKey], pathId, status, hasContent, [pathId+status]",
+      episodes: "nodeId, pathId, updatedAt",
+      settings: "id",
+    });
+  }
+}
+
+export const db = new ScrollLearnDB();
+
+/**
+ * Recomputes topological DAG unlocks for a Path: unlocks any locked node
+ * whose prerequisite nodeKeys are all 'completed' or 'skipped'.
+ */
+export async function recomputePathUnlocks(
+  pathId: string
+): Promise<LocalConceptNode[]> {
+  const nodes = await db.conceptNodes.where("pathId").equals(pathId).toArray();
+  const doneKeys = new Set(
+    nodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.nodeKey)
+  );
+
+  const newlyUnlocked: LocalConceptNode[] = [];
+  for (const node of nodes) {
+    if (node.status === "locked") {
+      const allPrereqsMet = node.prerequisites.every((reqKey) =>
+        doneKeys.has(reqKey)
+      );
+      if (allPrereqsMet) {
+        newlyUnlocked.push({
+          ...node,
+          status: "unlocked",
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  if (newlyUnlocked.length > 0) {
+    await db.conceptNodes.bulkPut(newlyUnlocked);
+  }
+
+  return newlyUnlocked;
+}
+</file>
+
+<file path="vitest.config.ts" action="create">
+import { defineConfig } from "vitest/config";
+import path from "node:path";
+
+export default defineConfig({
+  test: {
+    environment: "node",
+  },
+  resolve: {
+    alias: {
+      "@": path.resolve(process.cwd()),
+    },
+  },
+});
+</file>
+
+<file path="tests/foundation.test.ts" action="create">
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach } from "vitest";
+import { SignJWT } from "jose";
+import {
+  hashPassword,
+  verifyPassword,
+  signSessionToken,
+  verifySessionToken,
+  getJwtSecretKey,
+} from "@/lib/auth";
+import { db, recomputePathUnlocks, type LocalConceptNode } from "@/lib/db";
+
+describe("Milestone 1 — Custom JWT & Password Security (lib/auth.ts)", () => {
+  it("UC-2: hashes passwords securely and verifies matching vs non-matching inputs", async () => {
+    const hash = await hashPassword("correct-horse-battery");
+    expect(hash).not.toBe("correct-horse-battery");
+    expect(await verifyPassword("correct-horse-battery", hash)).toBe(true);
+    expect(await verifyPassword("wrong-password", hash)).toBe(false);
+  });
+
+  it("UC-2: signs and verifies a valid 30-day session token with username and optional email", async () => {
+    const token = await signSessionToken({
+      userId: "550e8400-e29b-41d4-a716-446655440000",
+      username: "jaideep",
+      email: "jaideep@example.com",
+    });
+
+    const verified = await verifySessionToken(token);
+    expect(verified).toEqual({
+      userId: "550e8400-e29b-41d4-a716-446655440000",
+      username: "jaideep",
+      email: "jaideep@example.com",
+    });
+  });
+
+  it("EC-2: returns null cleanly for malformed, tampered, or expired JWT tokens", async () => {
+    expect(await verifySessionToken("")).toBeNull();
+    expect(await verifySessionToken("not.a.valid.jwt")).toBeNull();
+
+    const validToken = await signSessionToken({
+      userId: "user-1",
+      username: "reader1",
+    });
+    const tampered = validToken.slice(0, -4) + "xxxx";
+    expect(await verifySessionToken(tampered)).toBeNull();
+
+    // Expired token check
+    const expiredToken = await new SignJWT({
+      userId: "user-1",
+      username: "reader1",
+    })
+      .setProtectedHeader({ alg: "HS256" })
+      .setExpirationTime(Math.floor(Date.now() / 1000) - 60)
+      .sign(getJwtSecretKey());
+
+    expect(await verifySessionToken(expiredToken)).toBeNull();
+  });
+});
+
+describe("Milestone 1 — Dexie Local-First Store & DAG Unlocking (lib/db.ts)", () => {
+  beforeEach(async () => {
+    await db.paths.clear();
+    await db.conceptNodes.clear();
+    await db.episodes.clear();
+    await db.settings.clear();
+  });
+
+  it("UC-3: unlocks root nodes immediately and diamond child nodes only after ALL prerequisites finish", async () => {
+    const now = new Date().toISOString();
+    const nodes: LocalConceptNode[] = [
+      {
+        id: "uuid-1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "path-ml",
+        microTitle: "Vectors & Dot Products",
+        coreConcept: "Geometric intuition of dot products",
+        intrigueQuestion: "Why can two arrows multiply into a single number?",
+        prerequisites: [],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "uuid-2",
+        nodeKey: "ep_02",
+        userId: "u1",
+        pathId: "path-ml",
+        microTitle: "Softmax Probabilities",
+        coreConcept: "Turning raw scores into probabilities",
+        intrigueQuestion: "How do raw numbers compete so winners take nearly all?",
+        prerequisites: [],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "uuid-3",
+        nodeKey: "ep_03",
+        userId: "u1",
+        pathId: "path-ml",
+        microTitle: "Self-Attention Mechanism",
+        coreConcept: "Scaled dot-product attention",
+        intrigueQuestion: "How does a word know which earlier words matter most?",
+        prerequisites: ["ep_01", "ep_02"],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ];
+
+    await db.conceptNodes.bulkAdd(nodes);
+
+    // Pass 1: Root nodes (ep_01, ep_02) unlock; ep_03 stays locked
+    const pass1 = await recomputePathUnlocks("path-ml");
+    expect(pass1.map((n) => n.nodeKey).sort()).toEqual(["ep_01", "ep_02"]);
+    expect((await db.conceptNodes.get("uuid-3"))?.status).toBe("locked");
+
+    // Pass 2: Complete ONLY ep_01 -> ep_03 must STILL remain locked
+    await db.conceptNodes.update("uuid-1", { status: "completed" });
+    const pass2 = await recomputePathUnlocks("path-ml");
+    expect(pass2).toHaveLength(0);
+    expect((await db.conceptNodes.get("uuid-3"))?.status).toBe("locked");
+
+    // Pass 3: Skip ep_02 -> now both prerequisites are satisfied, so ep_03 unlocks!
+    await db.conceptNodes.update("uuid-2", { status: "skipped" });
+    const pass3 = await recomputePathUnlocks("path-ml");
+    expect(pass3.map((n) => n.nodeKey)).toEqual(["ep_03"]);
+    expect((await db.conceptNodes.get("uuid-3"))?.status).toBe("unlocked");
+  });
+
+  it("EC-1: allows identical nodeKey ('ep_01') across two different Paths without collision", async () => {
+    const now = new Date().toISOString();
+    await db.conceptNodes.bulkAdd([
+      {
+        id: "pathA-n1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "path-A",
+        microTitle: "Path A Intro",
+        coreConcept: "Intro A",
+        intrigueQuestion: "Hook A?",
+        prerequisites: [],
+        status: "completed",
+        hasContent: true,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "pathB-n1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "path-B",
+        microTitle: "Path B Intro",
+        coreConcept: "Intro B",
+        intrigueQuestion: "Hook B?",
+        prerequisites: [],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ]);
+
+    const allNodes = await db.conceptNodes.toArray();
+    expect(allNodes).toHaveLength(2);
+
+    const unlockedB = await recomputePathUnlocks("path-B");
+    expect(unlockedB).toHaveLength(1);
+    expect(unlockedB[0].id).toBe("pathB-n1");
+  });
+});
+</file>
+
+<command cwd="." reason="Remove leftover lib/supabase directory and install JWT + Vitest packages">
+node -e "require('fs').rmSync('lib/supabase', { recursive: true, force: true })" && npm install
+</command>
+
+<command cwd="." reason="TEST-2 & TEST-3: Generate Prisma Client and push User, Path, ConceptNode, and Episode tables to live Supabase PostgreSQL">
+npx prisma generate && npx prisma db push
+</command>
+
+<command cwd="." reason="TEST-2: Verify strict TypeScript compilation across app, lib, and tests">
+npx tsc --noEmit
+</command>
+
+<command cwd="." reason="TEST-1: Execute Vitest suite for JWT auth, tampered tokens, DAG unlocking, and cross-path nodeKey isolation">
+npm test
+</command>
+
+<request_files>
+  <path>plans/01-foundation-prisma-supabase-pwa.md</path>
+</request_files>
+
+<patch_complete />

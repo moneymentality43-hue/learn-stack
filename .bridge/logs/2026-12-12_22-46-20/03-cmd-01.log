@@ -1,0 +1,69 @@
+Command   : npm test
+CWD       : .
+Reason    : TEST-1: Run full Vitest suite across Milestones 1, 2, and 3 (excluding .bridge backups)
+Status    : executed
+Exit Code : 1
+Timed Out : false
+Duration  : 2832 ms
+------------------------------------------------------------
+
+> scroll-novel-learn@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/personal/scroll-novel-learn[39m
+
+ [31m❯[39m tests/plan-studio.test.ts [2m([22m[2m4 tests[22m[2m | [22m[31m2 failed[39m[2m)[22m[32m 10[2mms[22m[39m
+[31m   [31m×[31m Milestone 3 — Stage 1 Blueprint Prompt & Kahn Cycle Validator (Plan 03 TEST-1)[2m > [22mUC-1 & EC-1: extracts JSON wrapped in LLM markdown fences + chatter and validates DAG structure[39m[32m 6[2mms[22m[39m
+[31m     → expected undefined to deeply equal [ 'ep_01' ][39m
+   [32m✓[39m Milestone 3 — Stage 1 Blueprint Prompt & Kahn Cycle Validator (Plan 03 TEST-1)[2m > [22mEC-1: rejects circular prerequisite loops (A -> B -> C -> A) and unknown nodeKeys[32m 0[2mms[22m[39m
+   [32m✓[39m Milestone 3 — Stage 2 Batch Picker & Crash-Proof Delimiter Parser (UC-3, UC-4, EC-2)[2m > [22mUC-3: picks up to 3 unlocked content-empty nodes prioritized by downstream child count[32m 1[2mms[22m[39m
+[31m   [31m×[31m Milestone 3 — Stage 2 Batch Picker & Crash-Proof Delimiter Parser (UC-3, UC-4, EC-2)[2m > [22mUC-4 & EC-2: parses multi-node delimiter output with unescaped quotes, ### headings, empty GK, Twist, and Check[39m[32m 1[2mms[22m[39m
+[31m     → match.trim is not a function[39m
+ [32m✓[39m tests/foundation.test.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 625[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 1 — Custom JWT & Password Security (lib/auth.ts)[2m > [22mUC-2: hashes passwords securely and verifies matching vs non-matching inputs [33m 604[2mms[22m[39m
+ [32m✓[39m tests/auth-and-shell.test.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 1065[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)[2m > [22mUC-1, UC-2 & EC-2: allows login via username OR email, rejects bad password, verifies /me, and clears cookie on logout [33m 844[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 2 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m tests/plan-studio.test.ts[2m > [22mMilestone 3 — Stage 1 Blueprint Prompt & Kahn Cycle Validator (Plan 03 TEST-1)[2m > [22mUC-1 & EC-1: extracts JSON wrapped in LLM markdown fences + chatter and validates DAG structure
+[31m[1mAssertionError[22m: expected undefined to deeply equal [ 'ep_01' ][39m
+
+[32m- Expected:[39m 
+[
+  "ep_01",
+]
+
+[31m+ Received:[39m 
+undefined
+
+[36m [2m❯[22m tests/plan-studio.test.ts:[2m54:44[22m[39m
+    [90m 52| [39m      expect(res.data.pathTitle).toBe("Distributed Consensus with Raft…
+    [90m 53| [39m      [34mexpect[39m(res[33m.[39mdata[33m.[39mnodes)[33m.[39m[34mtoHaveLength[39m([34m2[39m)[33m;[39m
+    [90m 54| [39m      [34mexpect[39m(res[33m.[39mdata[33m.[39mnodes[33m.[39mprerequisites)[33m.[39m[34mtoEqual[39m([[32m"ep_01"[39m])[33m;[39m
+    [90m   | [39m                                           [31m^[39m
+    [90m 55| [39m    }
+    [90m 56| [39m  })[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m tests/plan-studio.test.ts[2m > [22mMilestone 3 — Stage 2 Batch Picker & Crash-Proof Delimiter Parser (UC-3, UC-4, EC-2)[2m > [22mUC-4 & EC-2: parses multi-node delimiter output with unescaped quotes, ### headings, empty GK, Twist, and Check
+[31m[1mTypeError[22m: match.trim is not a function[39m
+[36m [2m❯[22m parseStage2Episodes lib/llm-pipeline.ts:[2m471:27[22m[39m
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m2 passed[39m[22m[90m (3)[39m
+[2m      Tests [22m [1m[31m2 failed[39m[22m[2m | [22m[1m[32m10 passed[39m[22m[90m (12)[39m
+[2m   Start at [22m 22:46:26
+[2m   Duration [22m 1.66s[2m (transform 204ms, setup 0ms, collect 619ms, tests 1.70s, environment 0ms, prepare 258ms)[22m
+
+    [90m469| [39m  [35mlet[39m match[33m:[39m [33mRegExpExecArray[39m [33m|[39m [35mnull[39m[33m;[39m
+    [90m470| [39m  [35mwhile[39m ((match [33m=[39m blockRegex[33m.[39m[34mexec[39m(trimmed)) [33m!==[39m [35mnull[39m) {
+    [90m471| [39m    [35mconst[39m nodeKey [33m=[39m match[33m.[39m[34mtrim[39m()[33m;[39m
+    [90m   | [39m                          [31m^[39m
+    [90m472| [39m    [35mconst[39m content [33m=[39m match[[34m2[39m][33m;[39m
+    [90m473| [39m
+[90m [2m❯[22m tests/plan-studio.test.ts:[2m228:17[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯[22m[39m
+

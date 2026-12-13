@@ -1,0 +1,1017 @@
+"use client";
+
+import React, { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
+import { useLiveQuery } from "dexie-react-hooks";
+import {
+  Plus,
+  Copy,
+  Check,
+  ArrowLeft,
+  Sparkles,
+  FilePlus2,
+  RotateCcw,
+  FastForward,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import {
+  db,
+  recomputePathUnlocks,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  buildStage1BlueprintPrompt,
+  buildStage2BatchPrompt,
+  parseStage1Blueprint,
+  parseStage2Episodes,
+  pickNextNodesForBatchPrompt,
+} from "@/lib/llm-pipeline";
+
+// EC-3: Lazy-load React Flow + Dagre strictly inside Plan Studio (0 KB on Home/Feed)
+const DagGraphCanvas = dynamic(() => import("@/components/DagGraphCanvas"), {
+  ssr: false,
+  loading: () => (
+    <div
+      className="w-full h-[420px] rounded-2xl border flex items-center justify-center text-sm font-bold"
+      style={{
+        backgroundColor: "var(--bg-canvas)",
+        borderColor: "var(--border-subtle)",
+        color: "var(--text-muted)",
+      }}
+    >
+      Loading Prerequisite Constellation...
+    </div>
+  ),
+});
+
+interface PlanStudioProps {
+  user: PublicUser;
+}
+
+export function PlanStudio({ user }: PlanStudioProps) {
+  const [activePathId, setActivePathId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+
+  // Add Path Modal State (Stage 1)
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [targetOutcome, setTargetOutcome] = useState("");
+  const [baselineGkInput, setBaselineGkInput] = useState("");
+  const [blueprintJsonInput, setBlueprintJsonInput] = useState("");
+  const [stage1Copied, setStage1Copied] = useState(false);
+  const [stage1Error, setStage1Error] = useState<string | null>(null);
+
+  // Batch Paste Drawer State (Stage 2)
+  const [pasteDrawerOpen, setPasteDrawerOpen] = useState(false);
+  const [stage2RawInput, setStage2RawInput] = useState("");
+  const [stage2Copied, setStage2Copied] = useState(false);
+  const [singleNodeCopied, setSingleNodeCopied] = useState(false);
+  const [stage2Message, setStage2Message] = useState<{
+    type: "error" | "success";
+    text: string;
+  } | null>(null);
+
+  const paths = useLiveQuery(
+    () =>
+      db.paths
+        .where("userId")
+        .equals(user.id)
+        .reverse()
+        .sortBy("updatedAt"),
+    [user.id],
+    [] as LocalPath[]
+  );
+
+  const allUserNodes = useLiveQuery(
+    () => db.conceptNodes.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalConceptNode[]
+  );
+
+  const activePath = useMemo(
+    () => paths.find((p) => p.id === activePathId) ?? null,
+    [paths, activePathId]
+  );
+
+  const activePathNodes = useMemo(
+    () => allUserNodes.filter((n) => n.pathId === activePathId),
+    [allUserNodes, activePathId]
+  );
+
+  const selectedNode = useMemo(
+    () =>
+      activePathNodes.find((n) => n.id === selectedNodeId) ??
+      activePathNodes[0] ??
+      null,
+    [activePathNodes, selectedNodeId]
+  );
+
+  const selectedEpisode = useLiveQuery(
+    async () =>
+      selectedNode ? (await db.episodes.get(selectedNode.id)) ?? null : null,
+    [selectedNode?.id],
+    null as LocalEpisode | null
+  );
+
+  const nextBatchNodes = useMemo(
+    () => pickNextNodesForBatchPrompt(activePathNodes, 3),
+    [activePathNodes]
+  );
+
+  async function copyTextToClipboard(
+    text: string,
+    onDone: () => void
+  ): Promise<void> {
+    await navigator.clipboard.writeText(text);
+    onDone();
+  }
+
+  function parseGkListInput(raw: string): string[] {
+    return raw
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  async function handleCopyStage1Prompt() {
+    if (!targetOutcome.trim()) {
+      setStage1Error("Enter what you want to learn first so the prompt includes it.");
+      return;
+    }
+    setStage1Error(null);
+    const prompt = buildStage1BlueprintPrompt({
+      targetOutcome,
+      baselineGk: parseGkListInput(baselineGkInput),
+    });
+    await copyTextToClipboard(prompt, () => {
+      setStage1Copied(true);
+      setTimeout(() => setStage1Copied(false), 2500);
+    });
+  }
+
+  async function handleCreatePathFromBlueprint(e: React.FormEvent) {
+    e.preventDefault();
+    setStage1Error(null);
+
+    const parsed = parseStage1Blueprint(blueprintJsonInput);
+    if (!parsed.ok) {
+      setStage1Error(parsed.error);
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const pathId = crypto.randomUUID();
+    const baselineGk = parseGkListInput(baselineGkInput);
+
+    const newPath: LocalPath = {
+      id: pathId,
+      userId: user.id,
+      title: parsed.data.pathTitle,
+      targetOutcome: targetOutcome.trim() || parsed.data.pathTitle,
+      baselineGk,
+      isPaused: false,
+      lastActiveNodeId: null,
+      updatedAt: now,
+    };
+
+    const createdNodes: LocalConceptNode[] = parsed.data.nodes.map((spec) => ({
+      id: crypto.randomUUID(),
+      nodeKey: spec.nodeKey,
+      userId: user.id,
+      pathId,
+      microTitle: spec.microTitle,
+      coreConcept: spec.coreConcept,
+      intrigueQuestion: spec.intrigueQuestion,
+      prerequisites: spec.prerequisites,
+      status: spec.prerequisites.length === 0 ? "unlocked" : "locked",
+      hasContent: false,
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    }));
+
+    await db.transaction("rw", db.paths, db.conceptNodes, async () => {
+      await db.paths.add(newPath);
+      await db.conceptNodes.bulkAdd(createdNodes);
+    });
+
+    setTargetOutcome("");
+    setBaselineGkInput("");
+    setBlueprintJsonInput("");
+    setAddModalOpen(false);
+    setActivePathId(pathId);
+    setSelectedNodeId(createdNodes[0]?.id ?? null);
+  }
+
+  async function handleCopyNextBatchPrompt() {
+    if (!activePath || nextBatchNodes.length === 0) return;
+
+    const completedTitles = activePathNodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.microTitle);
+
+    const prompt = buildStage2BatchPrompt({
+      pathTitle: activePath.title,
+      targetOutcome: activePath.targetOutcome,
+      completedTitles,
+      targetNodes: nextBatchNodes,
+    });
+
+    await copyTextToClipboard(prompt, () => {
+      setStage2Copied(true);
+      setTimeout(() => setStage2Copied(false), 2500);
+    });
+  }
+
+  async function handleCopySingleNodePrompt(node: LocalConceptNode) {
+    if (!activePath) return;
+    const completedTitles = activePathNodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.microTitle);
+
+    const prompt = buildStage2BatchPrompt({
+      pathTitle: activePath.title,
+      targetOutcome: activePath.targetOutcome,
+      completedTitles,
+      targetNodes: [node],
+    });
+
+    await copyTextToClipboard(prompt, () => {
+      setSingleNodeCopied(true);
+      setTimeout(() => setSingleNodeCopied(false), 2500);
+    });
+  }
+
+  async function handlePasteStage2Batch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activePath) return;
+    setStage2Message(null);
+
+    const validKeys = new Set(activePathNodes.map((n) => n.nodeKey));
+    const parsed = parseStage2Episodes(stage2RawInput, validKeys);
+    if (!parsed.ok) {
+      setStage2Message({ type: "error", text: parsed.error });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nodeByKey = new Map(activePathNodes.map((n) => [n.nodeKey, n]));
+    const episodesToSave: LocalEpisode[] = [];
+    const nodesToUpdate: LocalConceptNode[] = [];
+    let totalWords = 0;
+
+    for (const item of parsed.episodes) {
+      const targetNode = nodeByKey.get(item.nodeKey);
+      if (!targetNode) continue;
+
+      totalWords += item.wordCount;
+      episodesToSave.push({
+        nodeId: targetNode.id,
+        userId: user.id,
+        pathId: activePath.id,
+        gkNotes: item.gkNotes,
+        bodyMarkdown: item.bodyMarkdown,
+        twistType: item.twistType,
+        twistCallout: item.twistCallout,
+        closingCheck: item.closingCheck,
+        wordCount: item.wordCount,
+        updatedAt: now,
+      });
+
+      nodesToUpdate.push({
+        ...targetNode,
+        hasContent: true,
+        updatedAt: now,
+      });
+    }
+
+    await db.transaction(
+      "rw",
+      db.episodes,
+      db.conceptNodes,
+      db.paths,
+      async () => {
+        await db.episodes.bulkPut(episodesToSave);
+        await db.conceptNodes.bulkPut(nodesToUpdate);
+        await db.paths.update(activePath.id, { updatedAt: now });
+      }
+    );
+
+    setStage2RawInput("");
+    setStage2Message({
+      type: "success",
+      text: `Hydrated ${episodesToSave.length} chapter(s) (${totalWords.toLocaleString()} words total)!`,
+    });
+    setTimeout(() => {
+      setPasteDrawerOpen(false);
+      setStage2Message(null);
+    }, 1200);
+  }
+
+  async function handleMarkKnownOrSkip(node: LocalConceptNode) {
+    if (!activePath) return;
+    const now = new Date().toISOString();
+    await db.conceptNodes.update(node.id, {
+      status: "skipped",
+      updatedAt: now,
+    });
+    await recomputePathUnlocks(activePath.id);
+    await db.paths.update(activePath.id, { updatedAt: now });
+  }
+
+  async function handleClearAndRepaste(node: LocalConceptNode) {
+    if (!activePath) return;
+    const now = new Date().toISOString();
+    await db.transaction("rw", db.episodes, db.conceptNodes, async () => {
+      await db.episodes.delete(node.id);
+      await db.conceptNodes.update(node.id, {
+        hasContent: false,
+        lastParagraphIndex: 0,
+        status: node.prerequisites.length === 0 ? "unlocked" : node.status,
+        updatedAt: now,
+      });
+    });
+    await recomputePathUnlocks(activePath.id);
+  }
+
+  async function handleDeletePath(pathId: string) {
+    await db.transaction(
+      "rw",
+      db.paths,
+      db.conceptNodes,
+      db.episodes,
+      async () => {
+        await db.episodes.where("pathId").equals(pathId).delete();
+        await db.conceptNodes.where("pathId").equals(pathId).delete();
+        await db.paths.delete(pathId);
+      }
+    );
+    if (activePathId === pathId) {
+      setActivePathId(null);
+      setSelectedNodeId(null);
+    }
+  }
+
+  // ============================================================================
+  // VIEW 1: PATHS OVERVIEW + "+ ADD NEW PATH"
+  // ============================================================================
+  if (!activePath) {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h1
+              className="text-2xl font-extrabold tracking-tight"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              Plan Studio
+            </h1>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              Architect prerequisite DAGs and paste 3-chapter Light-Novel
+              batches from ChatGPT or Gemini Web.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setStage1Error(null);
+              setAddModalOpen(true);
+            }}
+            className="px-4 py-2.5 rounded-xl font-bold text-sm text-white flex items-center gap-2 shrink-0 cursor-pointer"
+            style={{
+              backgroundColor: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <Plus className="w-4 h-4" />
+            Add New Path
+          </button>
+        </div>
+
+        {paths.length === 0 ? (
+          <div
+            className="rounded-2xl border p-8 text-center space-y-4"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <Sparkles
+              className="w-8 h-8 mx-auto"
+              style={{ color: "var(--accent-curiosity)" }}
+            />
+            <div className="max-w-md mx-auto space-y-1.5">
+              <h2
+                className="text-lg font-extrabold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                Create Your First Learning Path
+              </h2>
+              <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+                Tell your Web LLM what outcome you want to master. It builds a
+                prerequisite DAG so you never hit missing background knowledge.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAddModalOpen(true)}
+              className="px-5 py-2.5 rounded-xl font-bold text-sm text-white inline-flex items-center gap-2 cursor-pointer"
+              style={{
+                backgroundColor: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Plus className="w-4 h-4" />
+              Start Stage 1 Blueprint
+            </button>
+          </div>
+        ) : (
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            {paths.map((p) => {
+              const pNodes = allUserNodes.filter((n) => n.pathId === p.id);
+              const doneCount = pNodes.filter(
+                (n) => n.status === "completed" || n.status === "skipped"
+              ).length;
+              const readyCount = pNodes.filter(
+                (n) =>
+                  (n.status === "unlocked" || n.status === "in_progress") &&
+                  n.hasContent
+              ).length;
+              const needsTextCount = pNodes.filter(
+                (n) =>
+                  (n.status === "unlocked" || n.status === "in_progress") &&
+                  !n.hasContent
+              ).length;
+
+              return (
+                <div
+                  key={p.id}
+                  onClick={() => {
+                    setActivePathId(p.id);
+                    setSelectedNodeId(pNodes[0]?.id ?? null);
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      setActivePathId(p.id);
+                      setSelectedNodeId(pNodes[0]?.id ?? null);
+                    }
+                  }}
+                  className="rounded-2xl border p-5 text-left cursor-pointer transition-all hover:shadow-xs flex flex-col justify-between gap-4"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-1.5">
+                      <h3
+                        className="text-base font-extrabold leading-snug"
+                        style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                      >
+                        {p.title}
+                      </h3>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${p.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeletePath(p.id);
+                        }}
+                        className="p-1.5 rounded-lg opacity-60 hover:opacity-100 cursor-pointer"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <p
+                      className="text-xs line-clamp-2"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {p.targetOutcome}
+                    </p>
+                  </div>
+
+                  <div
+                    className="flex flex-wrap items-center gap-2 text-xs font-bold"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    <span
+                      className="px-2.5 py-1 rounded-lg border"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--accent-mastery)",
+                      }}
+                    >
+                      {doneCount}/{pNodes.length} Done
+                    </span>
+                    <span
+                      className="px-2.5 py-1 rounded-lg border"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--accent-curiosity)",
+                      }}
+                    >
+                      {readyCount} Ready
+                    </span>
+                    {needsTextCount > 0 && (
+                      <span
+                        className="px-2.5 py-1 rounded-lg border"
+                        style={{
+                          backgroundColor: "var(--bg-canvas)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        {needsTextCount} Unlocked Need Text
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Stage 1 "+ Add New Path" Modal */}
+        {addModalOpen && (
+          <div
+            onClick={() => setAddModalOpen(false)}
+            role="presentation"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4 cursor-pointer"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Add New Learning Path"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl rounded-t-3xl sm:rounded-3xl border p-6 shadow-xl max-h-[90dvh] overflow-y-auto cursor-default space-y-4"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <h2
+                  className="text-lg font-extrabold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  New Learning Path (Stage 1 DAG Blueprint)
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(false)}
+                  className="p-2 rounded-full border cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={handleCreatePathFromBlueprint}
+                className="space-y-4"
+              >
+                <div>
+                  <label
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    1. What Outcome Do You Want to Master?
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={targetOutcome}
+                    onChange={(e) => setTargetOutcome(e.target.value)}
+                    placeholder="e.g. Distributed Consensus (Raft) or Behavioral Economics"
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    Baseline Concepts You Already Know{" "}
+                    <span className="font-normal lowercase">(optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={baselineGkInput}
+                    onChange={(e) => setBaselineGkInput(e.target.value)}
+                    placeholder="e.g. HTTP basics, TCP sockets, JSON"
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCopyStage1Prompt}
+                  className="w-full py-2.5 px-4 rounded-xl border font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--accent-curiosity)",
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {stage1Copied ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      Copied! Paste into ChatGPT / Gemini Web
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4" />
+                      2. Copy Stage 1 Blueprint Prompt
+                    </>
+                  )}
+                </button>
+
+                <div>
+                  <label
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    3. Paste LLM Blueprint JSON Output Here
+                  </label>
+                  <textarea
+                    rows={6}
+                    required
+                    value={blueprintJsonInput}
+                    onChange={(e) => setBlueprintJsonInput(e.target.value)}
+                    placeholder='Paste the {"pathTitle": "...", "nodes": [...]} reply here...'
+                    className="w-full p-3.5 rounded-xl border text-xs font-mono outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+
+                {stage1Error && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl border text-xs font-semibold"
+                    style={{
+                      borderColor: "var(--accent-curiosity)",
+                      color: "var(--accent-curiosity)",
+                    }}
+                  >
+                    {stage1Error}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="w-full py-3 px-4 rounded-xl font-bold text-sm text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Build Prerequisite DAG &rarr;
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // VIEW 2: INTERACTIVE PATH DAG + STAGE 2 3-CHAPTER STUDIO
+  // ============================================================================
+  return (
+    <div className="space-y-5">
+      {/* Header & Stage 2 Batch Controls */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setActivePathId(null)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            All Paths
+          </button>
+          <h1
+            className="text-xl font-extrabold tracking-tight"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            {activePath.title}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={nextBatchNodes.length === 0}
+            onClick={handleCopyNextBatchPrompt}
+            className="px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--accent-curiosity)",
+              color: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {stage2Copied ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                Prompt Copied!
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                Copy Next {nextBatchNodes.length || 3} Nodes Prompt
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setStage2Message(null);
+              setPasteDrawerOpen(true);
+            }}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+            style={{
+              backgroundColor: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            Paste Chapters
+          </button>
+        </div>
+      </div>
+
+      {/* DAG Canvas + Node Inspector Grid */}
+      <div className="grid gap-5 lg:grid-cols-[1fr_340px]">
+        <DagGraphCanvas
+          nodes={activePathNodes}
+          selectedNodeId={selectedNode?.id ?? null}
+          onSelectNode={(id) => setSelectedNodeId(id)}
+        />
+
+        {/* Selected Node Inspector */}
+        {selectedNode && (
+          <aside
+            className="rounded-2xl border p-5 flex flex-col justify-between gap-4"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {selectedNode.nodeKey}
+                </span>
+                <span
+                  style={{
+                    color:
+                      selectedNode.status === "completed" ||
+                      selectedNode.status === "skipped"
+                        ? "var(--accent-mastery)"
+                        : "var(--accent-curiosity)",
+                  }}
+                >
+                  {selectedNode.status.replace("_", " ")}
+                  {selectedEpisode
+                    ? ` · ${selectedEpisode.wordCount}w`
+                    : " · No Text Yet"}
+                </span>
+              </div>
+
+              <h2
+                className="text-base font-extrabold leading-snug"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                {selectedNode.microTitle}
+              </h2>
+
+              <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                {selectedNode.coreConcept}
+              </p>
+
+              <div
+                className="p-3 rounded-xl border text-xs"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div
+                  className="font-bold uppercase tracking-wider mb-1 text-[10px]"
+                  style={{ color: "var(--accent-curiosity)" }}
+                >
+                  Pre-Read Intrigue Hook
+                </div>
+                <div className="font-semibold">
+                  {selectedNode.intrigueQuestion}
+                </div>
+              </div>
+
+              <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                <strong>Prerequisites:</strong>{" "}
+                {selectedNode.prerequisites.length > 0
+                  ? selectedNode.prerequisites.join(", ")
+                  : "None (Root Node)"}
+              </div>
+            </div>
+
+            <div
+              className="space-y-2 pt-3 border-t"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <button
+                type="button"
+                onClick={() => handleCopySingleNodePrompt(selectedNode)}
+                className="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {singleNodeCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Copied Node Prompt
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Prompt for {selectedNode.nodeKey} Only
+                  </>
+                )}
+              </button>
+
+              {selectedNode.status !== "completed" &&
+                selectedNode.status !== "skipped" && (
+                  <button
+                    type="button"
+                    onClick={() => handleMarkKnownOrSkip(selectedNode)}
+                    className="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--accent-mastery)",
+                      color: "var(--accent-mastery)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    <FastForward className="w-3.5 h-3.5" />
+                    Mark Known / Skip (Unlock Children)
+                  </button>
+                )}
+
+              {selectedNode.hasContent && (
+                <button
+                  type="button"
+                  onClick={() => handleClearAndRepaste(selectedNode)}
+                  className="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Clear &amp; Re-Paste Chapter
+                </button>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Stage 2 Batch Chapter Paste Drawer */}
+      {pasteDrawerOpen && (
+        <div
+          onClick={() => setPasteDrawerOpen(false)}
+          role="presentation"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4 cursor-pointer"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Paste Stage 2 Light-Novel Chapters"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-t-3xl sm:rounded-3xl border p-6 shadow-xl max-h-[90dvh] overflow-y-auto cursor-default space-y-4"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2
+                  className="text-lg font-extrabold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  Paste Light-Novel Chapter Batch (Stage 2)
+                </h2>
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Accepts 1 to 3 `===NODE: key===` blocks (~800–1,100 words
+                  each) in one paste.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasteDrawerOpen(false)}
+                className="p-2 rounded-full border cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handlePasteStage2Batch} className="space-y-4">
+              <textarea
+                rows={10}
+                required
+                value={stage2RawInput}
+                onChange={(e) => setStage2RawInput(e.target.value)}
+                placeholder="===NODE: ep_01===&#10;---GK---&#10;---BODY---&#10;### Sub-Topic Heading&#10;Story paragraphs..."
+                className="w-full p-3.5 rounded-xl border text-xs font-mono outline-none"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              />
+
+              {stage2Message && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl border text-xs font-bold"
+                  style={{
+                    borderColor:
+                      stage2Message.type === "error"
+                        ? "var(--accent-curiosity)"
+                        : "var(--accent-mastery)",
+                    color:
+                      stage2Message.type === "error"
+                        ? "var(--accent-curiosity)"
+                        : "var(--accent-mastery)",
+                  }}
+                >
+                  {stage2Message.text}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="w-full py-3 px-4 rounded-xl font-bold text-sm text-white cursor-pointer"
+                style={{
+                  backgroundColor: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Parse &amp; Hydrate Chapters
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

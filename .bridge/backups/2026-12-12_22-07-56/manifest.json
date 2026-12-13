@@ -1,0 +1,40 @@
+{
+  "runId": "2026-12-12_22-07-56",
+  "timestamp": "2026-12-12T16:37:58.110Z",
+  "summary": "Implement Milestone 1 (Plan 01): remove unused Supabase SDK dependencies and lib/supabase/* files, update prisma/schema.prisma with the User model (username + optional email + passwordHash) and foreign keys, add Custom JWT + bcryptjs auth utilities in lib/auth.ts, refine lib/db.ts, configure Vitest + fake-indexeddb unit tests in tests/foundation.test.ts, push the schema to live Supabase Postgres, and run all verification tests.",
+  "entries": [
+    {
+      "path": "package.json",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/package.json"
+    },
+    {
+      "path": "prisma/schema.prisma",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/prisma/schema.prisma"
+    },
+    {
+      "path": "lib/auth.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/db.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/db.ts"
+    },
+    {
+      "path": "vitest.config.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "tests/foundation.test.ts",
+      "action": "create",
+      "existedBefore": false
+    }
+  ]
+}

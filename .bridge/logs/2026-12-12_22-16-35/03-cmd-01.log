@@ -1,0 +1,43 @@
+Command   : npm test
+CWD       : .
+Reason    : TEST-1: Run Vitest unit & route handler tests for Foundation + Auth & Shell
+Status    : executed
+Exit Code : 1
+Timed Out : false
+Duration  : 2658 ms
+------------------------------------------------------------
+
+> scroll-novel-learn@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/personal/scroll-novel-learn[39m
+
+ [32m✓[39m tests/foundation.test.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 631[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 1 — Custom JWT & Password Security (lib/auth.ts)[2m > [22mUC-2: hashes passwords securely and verifies matching vs non-matching inputs [33m 607[2mms[22m[39m
+ [31m❯[39m tests/auth-and-shell.test.ts [2m([22m[2m3 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[33m 880[2mms[22m[39m
+   [32m✓[39m Milestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)[2m > [22mUC-1 & EC-1: normalizes username/email to lowercase, sets httpOnly cookie, and rejects duplicates with 409[32m 225[2mms[22m[39m
+[31m   [31m×[31m Milestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)[2m > [22mUC-1, UC-2 & EC-2: allows login via username OR email, rejects bad password, verifies /me, and clears cookie on logout[39m[33m 654[2mms[22m[39m
+[31m     → expected 2 to be greater than 20[39m
+   [32m✓[39m Milestone 2 — Bottom Navigation Scroll Auto-Hide (UC-3)[2m > [22mhides bottom bar on downward scroll >12px past top zone and reveals on upward scroll[32m 0[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m tests/auth-and-shell.test.ts[2m > [22mMilestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)[2m > [22mUC-1, UC-2 & EC-2: allows login via username OR email, rejects bad password, verifies /me, and clears cookie on logout
+[31m[1mAssertionError[22m: expected 2 to be greater than 20[39m
+[36m [2m❯[22m tests/auth-and-shell.test.ts:[2m149:26[22m[39m
+    [90m147| [39m      loginByEmail[33m.[39mheaders[33m.[39m[35mget[39m([32m"set-cookie"[39m)
+    [90m148| [39m    )[33m;[39m
+    [90m149| [39m    [34mexpect[39m(token[33m.[39mlength)[33m.[39m[34mtoBeGreaterThan[39m([34m20[39m)[33m;[39m
+    [90m   | [39m                         [31m^[39m
+    [90m150| [39m
+    [90m151| [39m    [90m// Reject wrong password -> 401[39m
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m1 passed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m7 passed[39m[22m[90m (8)[39m
+[2m   Start at [22m 22:16:40
+[2m   Duration [22m 1.45s[2m (transform 92ms, setup 0ms, collect 382ms, tests 1.51s, environment 0ms, prepare 229ms)[22m
+
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+

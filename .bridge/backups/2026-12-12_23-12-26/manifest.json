@@ -1,0 +1,74 @@
+{
+  "runId": "2026-12-12_23-12-26",
+  "timestamp": "2026-12-12T17:42:28.056Z",
+  "summary": "Mark verified Plan 02 complete ([x]), fix regex capture destructuring in lib/llm-pipeline.ts and tests/plan-studio.test.ts, and implement Milestone 4 (Plan 04 Local-First Cloud Sync Engine): add Dexie sync outbox (lib/db.ts), monotonic conflict-resolution helpers (lib/sync-merge.ts), Prisma user-isolated sync store (lib/prisma-sync-store.ts), /api/sync GET/POST Route Handlers, client sync + 500ms/12s scroll progress debouncer (lib/sync-client.ts), wire live cloud sync into PlanStudio and AppShell, and add Vitest sync/isolation tests (tests/sync-engine.test.ts).",
+  "entries": [
+    {
+      "path": "plans/02-auth-and-app-shell.md",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/02-auth-and-app-shell.md"
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "tests/plan-studio.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/plan-studio.test.ts"
+    },
+    {
+      "path": "lib/db.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/db.ts"
+    },
+    {
+      "path": "lib/sync-merge.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/prisma-sync-store.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "app/api/sync/route.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/sync-client.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/preferences.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/preferences.ts"
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/PlanStudio.tsx"
+    },
+    {
+      "path": "components/AppShell.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/AppShell.tsx"
+    },
+    {
+      "path": "tests/sync-engine.test.ts",
+      "action": "create",
+      "existedBefore": false
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "runId": "2026-12-12_22-16-35",
+  "timestamp": "2026-12-12T16:46:37.430Z",
+  "summary": "Mark verified Plan 01 checkboxes complete ([x]) and implement Milestone 2 (Plan 02): add normalized username/email Auth service (lib/auth-service.ts), /api/auth/{signup,login,logout,me} Next.js Route Handlers with 30-day httpOnly cookies, local-first Reader Preferences + <0.3s cached session bypass (lib/preferences.ts), IntroAuthScreen, PreferencesDrawer (Theme, 4-Font Speed Switcher, Q&A Toggle, Sign Out), auto-hiding safe-area BottomNavBar (Plan | Home | Feed), AppShell, and comprehensive Vitest route/scroll tests.",
+  "entries": [
+    {
+      "path": "plans/01-foundation-prisma-supabase-pwa.md",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/01-foundation-prisma-supabase-pwa.md"
+    },
+    {
+      "path": "lib/auth.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/auth.ts"
+    },
+    {
+      "path": "lib/auth-service.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/prisma-user-store.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "app/api/auth/signup/route.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "app/api/auth/login/route.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "app/api/auth/logout/route.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "app/api/auth/me/route.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/preferences.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/IntroAuthScreen.tsx",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/PreferencesDrawer.tsx",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/BottomNavBar.tsx",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "components/AppShell.tsx",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "app/page.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/app/page.tsx"
+    },
+    {
+      "path": "tests/auth-and-shell.test.ts",
+      "action": "create",
+      "existedBefore": false
+    }
+  ]
+}

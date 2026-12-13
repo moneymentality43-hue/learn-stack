@@ -1,0 +1,4662 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+1. Reframe Stage 1 & Stage 2 LLM prompts in lib/llm-pipeline.ts from fictional light-novel storytelling to a neutral, rigorous Principal Engineer / Industry Expert persona using concept-accurate titles, logical first-principles curiosity questions, and real-world production pitfalls.
+2. Fix the 500ms scroll-pause upward jump in components/TranceReader.tsx by locking initial paragraph scrollIntoView restoration to run strictly once per node.id via initialRestoreDoneRef, and add cumulative 36px upward hysteresis so touch lift-off never pops open the header/footer.
+3. Ensure Dexie version(3) userId indexes in lib/db.ts and update UI labels and Vitest tests.
+</summary>
+
+<file path="lib/db.ts" action="update">
+import Dexie, { type EntityTable } from "dexie";
+
+export type LocalNodeStatus =
+  | "locked"
+  | "unlocked"
+  | "in_progress"
+  | "completed"
+  | "skipped";
+
+export interface LocalPath {
+  id: string;
+  userId: string;
+  title: string;
+  targetOutcome: string;
+  baselineGk: string[];
+  isPaused: boolean;
+  lastActiveNodeId?: string | null;
+  updatedAt: string;
+}
+
+export interface LocalConceptNode {
+  id: string;
+  nodeKey: string;
+  userId: string;
+  pathId: string;
+  microTitle: string;
+  coreConcept: string;
+  intrigueQuestion: string;
+  prerequisites: string[]; // Array of nodeKey strings within the same Path
+  status: LocalNodeStatus;
+  hasContent: boolean;
+  lastParagraphIndex: number;
+  updatedAt: string;
+}
+
+export interface ClosingCheck {
+  question: string;
+  options: string[];
+  correctIndex: number;
+}
+
+export interface LocalEpisode {
+  nodeId: string;
+  userId: string;
+  pathId: string;
+  gkNotes: string[];
+  bodyMarkdown: string;
+  twistType?: string | null;
+  twistCallout?: string | null;
+  closingCheck?: ClosingCheck | null;
+  wordCount: number;
+  updatedAt: string;
+}
+
+export interface ReaderSettings {
+  id: string; // Always "default"
+  theme: "system" | "parchment" | "midnight";
+  fontFamily: "literata" | "merriweather" | "inter" | "atkinson";
+  enableClosingQA: boolean;
+  lastTab: "plan" | "home" | "feed";
+  lastSyncAt?: string | null;
+}
+
+export type SyncEntityType = "path" | "node" | "episode";
+
+export interface SyncOutboxItem {
+  id: string; // "${entityType}:${entityId}" coalesces rapid mutations
+  entityType: SyncEntityType;
+  entityId: string;
+  action: "upsert" | "delete";
+  resetStatus?: boolean;
+  payload?: LocalPath | LocalConceptNode | LocalEpisode;
+  updatedAt: string;
+}
+
+class ScrollLearnDB extends Dexie {
+  paths!: EntityTable<LocalPath, "id">;
+  conceptNodes!: EntityTable<LocalConceptNode, "id">;
+  episodes!: EntityTable<LocalEpisode, "nodeId">;
+  settings!: EntityTable<ReaderSettings, "id">;
+  outbox!: EntityTable<SyncOutboxItem, "id">;
+
+  constructor() {
+    super("ScrollLearnDB");
+    this.version(1).stores({
+      paths: "id, userId, isPaused, updatedAt",
+      conceptNodes:
+        "id, &[pathId+nodeKey], pathId, status, hasContent, [pathId+status]",
+      episodes: "nodeId, pathId, updatedAt",
+      settings: "id",
+    });
+    this.version(2).stores({
+      paths: "id, userId, isPaused, updatedAt",
+      conceptNodes:
+        "id, &[pathId+nodeKey], pathId, status, hasContent, [pathId+status]",
+      episodes: "nodeId, pathId, updatedAt",
+      settings: "id",
+      outbox: "id, entityType, entityId, updatedAt",
+    });
+    this.version(3).stores({
+      paths: "id, userId, isPaused, updatedAt",
+      conceptNodes:
+        "id, &[pathId+nodeKey], userId, pathId, status, hasContent, [pathId+status]",
+      episodes: "nodeId, userId, pathId, updatedAt",
+      settings: "id",
+      outbox: "id, entityType, entityId, updatedAt",
+    });
+  }
+}
+
+export const db = new ScrollLearnDB();
+
+export async function recomputePathUnlocks(
+  pathId: string
+): Promise<LocalConceptNode[]> {
+  const nodes = await db.conceptNodes.where("pathId").equals(pathId).toArray();
+  const doneKeys = new Set(
+    nodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.nodeKey)
+  );
+
+  const newlyUnlocked: LocalConceptNode[] = [];
+  for (const node of nodes) {
+    if (node.status === "locked") {
+      const allPrereqsMet = node.prerequisites.every((reqKey) =>
+        doneKeys.has(reqKey)
+      );
+      if (allPrereqsMet) {
+        newlyUnlocked.push({
+          ...node,
+          status: "unlocked",
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  if (newlyUnlocked.length > 0) {
+    await db.conceptNodes.bulkPut(newlyUnlocked);
+  }
+
+  return newlyUnlocked;
+}
+</file>
+
+<file path="lib/llm-pipeline.ts" action="update">
+import type { ClosingCheck, LocalConceptNode } from "@/lib/db";
+
+export interface BlueprintNodeSpec {
+  nodeKey: string;
+  microTitle: string;
+  coreConcept: string;
+  intrigueQuestion: string;
+  prerequisites: string[];
+}
+
+export interface ParsedBlueprint {
+  pathTitle: string;
+  nodes: BlueprintNodeSpec[];
+}
+
+export type BlueprintParseResult =
+  | { ok: true; data: ParsedBlueprint }
+  | { ok: false; error: string };
+
+export interface ParsedEpisodeItem {
+  nodeKey: string;
+  gkNotes: string[];
+  bodyMarkdown: string;
+  twistType: string;
+  twistCallout: string;
+  closingCheck: ClosingCheck | null;
+  wordCount: number;
+}
+
+export type EpisodeBatchParseResult =
+  | { ok: true; episodes: ParsedEpisodeItem[] }
+  | { ok: false; error: string };
+
+function firstGroup(match: RegExpMatchArray | null): string {
+  if (!match) return "";
+  const [, group] = match;
+  return group ? group.trim() : "";
+}
+
+/**
+ * Builds the Stage 1 Master Prompt for ChatGPT Web or Gemini Web to generate
+ * a neutral, concept-accurate Prerequisite Directed Acyclic Graph (DAG) JSON blueprint
+ * designed by a seasoned Principal Engineer / Industry Expert.
+ */
+export function buildStage1BlueprintPrompt(params: {
+  targetOutcome: string;
+  baselineGk: string[];
+}): string {
+  const gkLine =
+    params.baselineGk.length > 0
+      ? `The learner ALREADY knows these baseline concepts (do NOT create redundant nodes for them): ${params.baselineGk.join(", ")}.`
+      : "Assume a smart, analytical learner who wants rigorous first-principles clarity from the ground up.";
+
+  return [
+    "Act as a Principal Engineer and Experienced Industry Expert designing a rigorous, first-principles technical mastery roadmap.",
+    `TARGET LEARNING OUTCOME: "${params.targetOutcome.trim()}"`,
+    gkLine,
+    "",
+    "Decompose everything required to genuinely master the target outcome into a Prerequisite Directed Acyclic Graph (DAG) of 6 to 14 tightly scoped technical modules.",
+    "STRICT SYLLABUS & GRANULARITY RULES:",
+    "1. NEUTRAL, CONCEPT-FIRST TITLES: Keep `pathTitle` and every `microTitle` clear, neutral, and concept-accurate (e.g., 'Write-Ahead Logging & Crash Recovery', 'B-Tree Page Splits & Write Amplification'). Do NOT use fictional, dramatic, or story-style titles.",
+    "2. SINGLE-CONCEPT SCOPE: Every node MUST cover ONE cohesive technical concept or mechanism that can be thoroughly explained in an unbroken 800 to 1,100 word (4–5 minute) deep dive. If a topic is too broad, split it into sequential prerequisite nodes (e.g., Core Mechanism first, Concurrency/Scale Trade-offs second).",
+    "3. STRICT PREREQUISITE DAG: `prerequisites` must list the exact `nodeKey` IDs of earlier modules in this graph that are true conceptual prerequisites (`[]` for foundational root modules). Never create circular loops.",
+    "4. LOGICAL CURIOSITY HOOK (`intrigueQuestion`): Write a sharp, logical 'Why' or 'How' engineering/analytical question that exposes a real technical tension, bottleneck, or counterintuitive design constraint (no fictional drama or roleplay).",
+    "",
+    "Output ONLY raw valid JSON matching this exact schema (no extra commentary):",
+    "{",
+    '  "pathTitle": "Clear, concise technical title for this Learning Path",',
+    '  "nodes": [',
+    "    {",
+    '      "nodeKey": "ep_01",',
+    '      "microTitle": "Clear, neutral concept title",',
+    '      "coreConcept": "1-sentence exact technical scope of what this module explains",',
+    '      "intrigueQuestion": "Sharp logical/engineering question highlighting why this mechanism exists or what naive approach fails?",',
+    '      "prerequisites": []',
+    "    }",
+    "  ]",
+    "}",
+  ].join("\n");
+}
+
+/**
+ * Extracts the outermost balanced `{ ... }` JSON object from raw LLM text
+ * and validates topological acyclicity via Kahn's Algorithm.
+ */
+export function parseStage1Blueprint(rawInput: string): BlueprintParseResult {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return { ok: false, error: "Please paste the JSON output from your LLM." };
+  }
+
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+    return {
+      ok: false,
+      error:
+        "No JSON object `{ ... }` found. Make sure you copied the full Stage 1 Blueprint output.",
+    };
+  }
+
+  const jsonCandidate = trimmed.slice(firstBrace, lastBrace + 1);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonCandidate);
+  } catch {
+    return {
+      ok: false,
+      error:
+        "Invalid JSON syntax in pasted output. Check that the LLM reply finished generating completely.",
+    };
+  }
+
+  if (typeof parsed !== "object" || parsed === null) {
+    return { ok: false, error: "Blueprint root must be a JSON object." };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const pathTitle =
+    typeof record.pathTitle === "string" ? record.pathTitle.trim() : "";
+  if (!pathTitle) {
+    return {
+      ok: false,
+      error: 'Blueprint JSON is missing a non-empty `"pathTitle"` field.',
+    };
+  }
+
+  if (!Array.isArray(record.nodes) || record.nodes.length === 0) {
+    return {
+      ok: false,
+      error: 'Blueprint JSON must contain a non-empty `"nodes"` array.',
+    };
+  }
+
+  const nodes: BlueprintNodeSpec[] = [];
+  const keySet = new Set<string>();
+
+  for (let i = 0; i < record.nodes.length; i++) {
+    const item = record.nodes[i] as Record<string, unknown> | null;
+    if (!item || typeof item !== "object") {
+      return { ok: false, error: `Node at index ${i} is not a valid object.` };
+    }
+
+    const nodeKey =
+      typeof item.nodeKey === "string" ? item.nodeKey.trim() : "";
+    const microTitle =
+      typeof item.microTitle === "string" ? item.microTitle.trim() : "";
+    const coreConcept =
+      typeof item.coreConcept === "string" ? item.coreConcept.trim() : "";
+    const intrigueQuestion =
+      typeof item.intrigueQuestion === "string"
+        ? item.intrigueQuestion.trim()
+        : "";
+
+    if (!nodeKey || !microTitle || !coreConcept || !intrigueQuestion) {
+      return {
+        ok: false,
+        error: `Node "${nodeKey || `#${i + 1}`}" is missing nodeKey, microTitle, coreConcept, or intrigueQuestion.`,
+      };
+    }
+
+    if (keySet.has(nodeKey)) {
+      return {
+        ok: false,
+        error: `Duplicate nodeKey "${nodeKey}" found in blueprint.`,
+      };
+    }
+
+    const rawPrereqs = Array.isArray(item.prerequisites)
+      ? item.prerequisites
+      : [];
+    const prerequisites = Array.from(
+      new Set(
+        rawPrereqs
+          .filter((p): p is string => typeof p === "string")
+          .map((p) => p.trim())
+          .filter(Boolean)
+      )
+    );
+
+    keySet.add(nodeKey);
+    nodes.push({
+      nodeKey,
+      microTitle,
+      coreConcept,
+      intrigueQuestion,
+      prerequisites,
+    });
+  }
+
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+
+  for (const node of nodes) {
+    inDegree.set(node.nodeKey, 0);
+    dependents.set(node.nodeKey, []);
+  }
+
+  for (const node of nodes) {
+    for (const reqKey of node.prerequisites) {
+      if (reqKey === node.nodeKey) {
+        return {
+          ok: false,
+          error: `Node "${node.nodeKey}" lists itself as its own prerequisite.`,
+        };
+      }
+      if (!keySet.has(reqKey)) {
+        return {
+          ok: false,
+          error: `Node "${node.nodeKey}" references unknown prerequisite "${reqKey}".`,
+        };
+      }
+      inDegree.set(node.nodeKey, (inDegree.get(node.nodeKey) ?? 0) + 1);
+      dependents.get(reqKey)?.push(node.nodeKey);
+    }
+  }
+
+  const queue: string[] = [];
+  for (const [key, deg] of inDegree.entries()) {
+    if (deg === 0) queue.push(key);
+  }
+
+  let visitedCount = 0;
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    visitedCount++;
+    for (const childKey of dependents.get(current) ?? []) {
+      const nextDeg = (inDegree.get(childKey) ?? 1) - 1;
+      inDegree.set(childKey, nextDeg);
+      if (nextDeg === 0) {
+        queue.push(childKey);
+      }
+    }
+  }
+
+  if (visitedCount !== nodes.length) {
+    return {
+      ok: false,
+      error:
+        "Circular prerequisite dependency detected in DAG. Ask your LLM to ensure prerequisites strictly point to earlier concepts.",
+    };
+  }
+
+  return {
+    ok: true,
+    data: { pathTitle, nodes },
+  };
+}
+
+/**
+ * Counts how many total downstream nodes depend (directly or transitively) on each nodeKey.
+ */
+export function computeDownstreamCounts(
+  nodes: Pick<LocalConceptNode, "nodeKey" | "prerequisites">[]
+): Map<string, number> {
+  const childrenMap = new Map<string, string[]>();
+  for (const n of nodes) {
+    childrenMap.set(n.nodeKey, []);
+  }
+  for (const n of nodes) {
+    for (const req of n.prerequisites) {
+      childrenMap.get(req)?.push(n.nodeKey);
+    }
+  }
+
+  const counts = new Map<string, number>();
+  for (const n of nodes) {
+    const visited = new Set<string>();
+    const stack = [...(childrenMap.get(n.nodeKey) ?? [])];
+    while (stack.length > 0) {
+      const curr = stack.pop()!;
+      if (!visited.has(curr)) {
+        visited.add(curr);
+        for (const next of childrenMap.get(curr) ?? []) {
+          stack.push(next);
+        }
+      }
+    }
+    counts.set(n.nodeKey, visited.size);
+  }
+  return counts;
+}
+
+export function pickNextNodesForBatchPrompt(
+  nodes: LocalConceptNode[],
+  limit = 3
+): LocalConceptNode[] {
+  const downstream = computeDownstreamCounts(nodes);
+  return nodes
+    .filter(
+      (n) =>
+        (n.status === "unlocked" || n.status === "in_progress") && !n.hasContent
+    )
+    .sort((a, b) => {
+      const diff =
+        (downstream.get(b.nodeKey) ?? 0) - (downstream.get(a.nodeKey) ?? 0);
+      if (diff !== 0) return diff;
+      return a.nodeKey.localeCompare(b.nodeKey);
+    })
+    .slice(0, limit);
+}
+
+/**
+ * Builds the Stage 2 Batch Deep-Dive Prompt (1 to 3 nodes, 800–1,100 words each)
+ * written from the perspective of a highly technical, experienced industry expert
+ * using logical curiosity hooks rather than fictional stories.
+ */
+export function buildStage2BatchPrompt(params: {
+  pathTitle: string;
+  targetOutcome: string;
+  completedTitles: string[];
+  targetNodes: Pick<
+    LocalConceptNode,
+    "nodeKey" | "microTitle" | "coreConcept" | "intrigueQuestion"
+  >[];
+}): string {
+  const knownContext =
+    params.completedTitles.length > 0
+      ? `Prerequisite modules already mastered in this Path: ${params.completedTitles.join("; ")}.`
+      : "These are foundational modules in this Path.";
+
+  const nodeSpecsText = params.targetNodes
+    .map(
+      (n, idx) =>
+        `${idx + 1}. NODE KEY: ${n.nodeKey}\n   CONCEPT TITLE: ${n.microTitle}\n   SCOPE: ${n.coreConcept}\n   LOGICAL CURIOSITY QUESTION: ${n.intrigueQuestion}`
+    )
+    .join("\n\n");
+
+  return [
+    `Act as a battle-tested Principal Engineer and Experienced Industry Expert teaching "${params.pathTitle}" (Goal: ${params.targetOutcome}).`,
+    knownContext,
+    "",
+    `Write complete, rigorous, high-clarity technical deep dives for the ${params.targetNodes.length} module(s) listed below.`,
+    "",
+    "MANDATORY TECHNICAL EXPERTISE & COGNITIVE PACING RULES (DO NOT SUMMARIZE OR SHORTEN):",
+    "1. TONE & PERSONA: Neutral, direct, lucid, and technically authoritative—like a Principal Engineer explaining how systems actually work in production. Do NOT write fictional stories, imaginary characters, or light-novel drama.",
+    "2. LOGICAL CURIOSITY OPENING: Start directly by examining the core technical tension behind the Logical Curiosity Question—why a naive approach fails, what fundamental trade-off or physical/logical constraint exists, and how that motivates the concept.",
+    "3. DEPTH & WORD COUNT: Each module MUST be 800 to 1,100 words (4–5 minutes of focused reading). Explain exact mechanisms, internal invariants, step-by-step execution flow, and concrete technical examples rather than hand-waving.",
+    "4. DIGESTIBLE SUB-SECTIONS: Divide each 800–1,100 word module naturally into 3 to 5 logical sub-topics using `### Clear Technical Sub-Heading` (3–7 words). Keep each sub-section under ~200 words, written in crisp 2–4 sentence paragraphs for effortless reading.",
+    "5. SPARSE TECHNICAL EMPHASIS: Use `**bolding**` sparingly on key technical terms, invariants, or critical trade-offs (at most 1–2 per sub-section). NEVER bold half-words (no Bionic Reading).",
+    "6. ---GK--- SECTION: Leave completely EMPTY unless an unavoidable prerequisite term/acronym needs a 1-sentence technical definition (max 1–3 lines formatted as `Term: concise technical definition`).",
+    "7. ---TWIST--- SECTION: Share a high-value Industry / Production Insight—a subtle failure mode, scale bottleneck, hidden latency cliff, or counterintuitive engineering trade-off experienced practitioners encounter in real systems.",
+    "",
+    "MODULES TO WRITE NOW:",
+    nodeSpecsText,
+    "",
+    "STRICT OUTPUT FORMAT (Use these exact delimiter tags for EVERY module; do NOT wrap inside JSON):",
+    "",
+    "===NODE: <exact nodeKey>===",
+    "---GK---",
+    "(leave blank unless 1–3 concise prerequisite definitions are genuinely needed)",
+    "---BODY---",
+    "(800 to 1,100 words of clear, rigorous industry-expert explanation with ### Technical Sub-Headings and 2–4 sentence paragraphs)",
+    "---TWIST---",
+    "TYPE: production_pitfall | counterintuitive_tradeoff | edge_case_reality",
+    "TEXT: (2–4 concise sentences detailing a real-world production pitfall, edge case, or non-obvious architectural trade-off)",
+    "---CHECK---",
+    "QUESTION: (1-sentence analytical question testing genuine understanding of the core mechanism or trade-off)",
+    "OPTION_A: First choice",
+    "OPTION_B: Second choice",
+    "OPTION_C: Third choice",
+    "OPTION_D: Fourth choice",
+    "ANSWER: B",
+    "===END_NODE===",
+  ].join("\n");
+}
+
+function countWords(text: string): number {
+  const cleaned = text.trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+function parseGkSection(rawGk: string): string[] {
+  const trimmed = rawGk.trim();
+  if (!trimmed) return [];
+
+  const ignoredTokens = new Set([
+    "none",
+    "none.",
+    "empty",
+    "n/a",
+    "(leave blank if no hard terms, or write 1 line per term)",
+    "(leave blank unless 1–3 concise prerequisite definitions are genuinely needed)",
+    "(empty)",
+    "nil",
+  ]);
+  if (ignoredTokens.has(trimmed.toLowerCase())) {
+    return [];
+  }
+
+  return trimmed
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[-*•]\s*/, "").trim())
+    .filter((line) => line.length > 0 && !ignoredTokens.has(line.toLowerCase()));
+}
+
+function parseTwistSection(rawTwist: string): {
+  twistType: string;
+  twistCallout: string;
+} {
+  const trimmed = rawTwist.trim();
+  if (!trimmed) {
+    return { twistType: "production_pitfall", twistCallout: "" };
+  }
+
+  const parsedType = firstGroup(trimmed.match(/^TYPE:\s*(.+)$/im));
+  const parsedText = firstGroup(trimmed.match(/^TEXT:\s*([\s\S]+)$/im));
+
+  const twistType = parsedType || "production_pitfall";
+  const twistCallout =
+    parsedText || trimmed.replace(/^TYPE:\s*.+$/im, "").trim();
+
+  return { twistType, twistCallout };
+}
+
+function parseCheckSection(rawCheck: string): ClosingCheck | null {
+  const trimmed = rawCheck.trim();
+  if (!trimmed) return null;
+
+  const question = firstGroup(trimmed.match(/^QUESTION:\s*(.+)$/im));
+  const optA = firstGroup(trimmed.match(/^OPTION_A:\s*(.+)$/im));
+  const optB = firstGroup(trimmed.match(/^OPTION_B:\s*(.+)$/im));
+  const optC = firstGroup(trimmed.match(/^OPTION_C:\s*(.+)$/im));
+  const optD = firstGroup(trimmed.match(/^OPTION_D:\s*(.+)$/im));
+  const ansLetter = firstGroup(trimmed.match(/^ANSWER:\s*([A-D])/im));
+
+  if (question && optA && optB) {
+    const options = [
+      optA,
+      optB,
+      ...(optC ? [optC] : []),
+      ...(optD ? [optD] : []),
+    ];
+    const letter = ansLetter ? ansLetter.toUpperCase() : "A";
+    const letterIndex = ["A", "B", "C", "D"].indexOf(letter);
+    const correctIndex =
+      letterIndex >= 0 && letterIndex < options.length ? letterIndex : 0;
+
+    return {
+      question,
+      options,
+      correctIndex,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Crash-proof Stage 2 multi-module delimiter parser (`===NODE: key===`).
+ */
+export function parseStage2Episodes(
+  rawInput: string,
+  validNodeKeys: Set<string>
+): EpisodeBatchParseResult {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: "Please paste the Stage 2 module output from your LLM.",
+    };
+  }
+
+  const blockRegex =
+    /===NODE:\s*([^\n=]+?)\s*===([\s\S]*?)(?====NODE:|===END_NODE===|$)/gi;
+  const episodes: ParsedEpisodeItem[] = [];
+  const seenKeys = new Set<string>();
+
+  let match: RegExpExecArray | null;
+  while ((match = blockRegex.exec(trimmed)) !== null) {
+    const [, rawKey, rawContent] = match;
+    const nodeKey = (rawKey ?? "").trim();
+    const content = rawContent ?? "";
+
+    if (!validNodeKeys.has(nodeKey)) {
+      return {
+        ok: false,
+        error: `Module block "===NODE: ${nodeKey}===" does not match any nodeKey in this Path.`,
+      };
+    }
+
+    if (seenKeys.has(nodeKey)) {
+      return {
+        ok: false,
+        error: `Duplicate module block found for nodeKey "${nodeKey}".`,
+      };
+    }
+
+    const gkRaw = firstGroup(
+      content.match(
+        /---GK---([\s\S]*?)(?=---BODY---|---TWIST---|---CHECK---|$)/i
+      )
+    );
+    const bodyMarkdown = firstGroup(
+      content.match(/---BODY---([\s\S]*?)(?=---TWIST---|---CHECK---|$)/i)
+    );
+    const twistRaw = firstGroup(
+      content.match(/---TWIST---([\s\S]*?)(?=---CHECK---|$)/i)
+    );
+    const checkRaw = firstGroup(content.match(/---CHECK---([\s\S]*?)$/i));
+
+    if (!bodyMarkdown || countWords(bodyMarkdown) < 20) {
+      return {
+        ok: false,
+        error: `Node "${nodeKey}" is missing a valid ---BODY--- section.`,
+      };
+    }
+
+    const gkNotes = gkRaw ? parseGkSection(gkRaw) : [];
+    const { twistType, twistCallout } = twistRaw
+      ? parseTwistSection(twistRaw)
+      : { twistType: "production_pitfall", twistCallout: "" };
+    const closingCheck = checkRaw ? parseCheckSection(checkRaw) : null;
+
+    seenKeys.add(nodeKey);
+    episodes.push({
+      nodeKey,
+      gkNotes,
+      bodyMarkdown,
+      twistType,
+      twistCallout,
+      closingCheck,
+      wordCount: countWords(bodyMarkdown),
+    });
+  }
+
+  if (episodes.length === 0) {
+    return {
+      ok: false,
+      error:
+        'No "===NODE: <key>===" blocks found. Make sure you used the Stage 2 Batch Prompt.',
+    };
+  }
+
+  return { ok: true, episodes };
+}
+</file>
+
+<file path="lib/preferences.ts" action="update">
+import { db, type ReaderSettings } from "@/lib/db";
+import type { PublicUser } from "@/lib/auth-service";
+
+export const CACHED_USER_STORAGE_KEY = "scrollnovel_cached_user_v1";
+
+export const DEFAULT_READER_SETTINGS: ReaderSettings = {
+  id: "default",
+  theme: "parchment",
+  fontFamily: "literata",
+  enableClosingQA: false,
+  lastTab: "home",
+  lastSyncAt: null,
+};
+
+export const FONT_FAMILY_CSS_MAP: Record<
+  ReaderSettings["fontFamily"],
+  string
+> = {
+  literata: "var(--font-literata), Georgia, serif",
+  merriweather: "var(--font-merriweather), Georgia, serif",
+  inter: "var(--font-inter), system-ui, sans-serif",
+  atkinson: "var(--font-atkinson), system-ui, sans-serif",
+};
+
+export function applyReaderSettingsToDOM(settings: ReaderSettings): void {
+  if (typeof document === "undefined") return;
+
+  const root = document.documentElement;
+  if (settings.theme === "system") {
+    root.removeAttribute("data-theme");
+  } else {
+    root.setAttribute("data-theme", settings.theme);
+  }
+
+  document.body.style.fontFamily = FONT_FAMILY_CSS_MAP[settings.fontFamily];
+}
+
+export async function loadOrCreateReaderSettings(): Promise<ReaderSettings> {
+  const existing = await db.settings.get("default");
+  if (existing) {
+    return existing;
+  }
+  await db.settings.put(DEFAULT_READER_SETTINGS);
+  return DEFAULT_READER_SETTINGS;
+}
+
+export async function saveReaderSettings(
+  partial: Partial<Omit<ReaderSettings, "id">>
+): Promise<ReaderSettings> {
+  const current = await loadOrCreateReaderSettings();
+  const updated: ReaderSettings = {
+    ...current,
+    ...partial,
+    id: "default",
+  };
+  await db.settings.put(updated);
+  applyReaderSettingsToDOM(updated);
+  return updated;
+}
+
+export function readCachedUser(): PublicUser | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(CACHED_USER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PublicUser>;
+    if (
+      typeof parsed.id === "string" &&
+      typeof parsed.username === "string"
+    ) {
+      return {
+        id: parsed.id,
+        username: parsed.username,
+        email: typeof parsed.email === "string" ? parsed.email : null,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedUser(user: PublicUser | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!user) {
+      window.localStorage.removeItem(CACHED_USER_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(CACHED_USER_STORAGE_KEY, JSON.stringify(user));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function clearLocalUserWorkspace(): Promise<void> {
+  writeCachedUser(null);
+  await Promise.all([
+    db.paths.clear(),
+    db.conceptNodes.clear(),
+    db.episodes.clear(),
+    db.outbox.clear(),
+  ]);
+  await saveReaderSettings({ lastSyncAt: null });
+}
+
+/**
+ * Pure helper for scroll-direction nav/header auto-hiding with deliberate
+ * upward threshold (default 36px) so touch lift-off or minor momentum settle
+ * never pops bars open accidentally.
+ */
+export function computeNextNavVisibility(params: {
+  previousScrollY: number;
+  currentScrollY: number;
+  currentlyVisible: boolean;
+  maxScrollY?: number;
+  hideThresholdPx?: number;
+  showThresholdPx?: number;
+}): boolean {
+  const {
+    previousScrollY,
+    currentScrollY,
+    currentlyVisible,
+    maxScrollY,
+    hideThresholdPx = 14,
+    showThresholdPx = 36,
+  } = params;
+
+  if (currentScrollY <= 24) {
+    return true;
+  }
+
+  // Ignore elastic rubber-band settle at the bottom edge of the document
+  if (
+    typeof maxScrollY === "number" &&
+    maxScrollY > 40 &&
+    currentScrollY >= maxScrollY - 12
+  ) {
+    return currentlyVisible;
+  }
+
+  const delta = currentScrollY - previousScrollY;
+  if (delta >= hideThresholdPx) {
+    return false;
+  }
+  if (delta <= -showThresholdPx) {
+    return true;
+  }
+  return currentlyVisible;
+}
+</file>
+
+<file path="components/TranceReader.tsx" action="update">
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  Menu,
+  X,
+  ChevronDown,
+  Sparkles,
+  CheckCircle2,
+  CircleDot,
+  Lock,
+  RotateCcw,
+  ArrowRight,
+  Zap,
+} from "lucide-react";
+import {
+  db,
+  recomputePathUnlocks,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  computeThreeSegmentProgress,
+  evaluateImplicitScrollCompletion,
+  parseStoryBlocks,
+} from "@/lib/reader-engine";
+import { computeNextNavVisibility } from "@/lib/preferences";
+import {
+  createScrollProgressSyncer,
+  enqueueSyncMutations,
+} from "@/lib/sync-client";
+
+interface TranceReaderProps {
+  path: LocalPath;
+  node: LocalConceptNode;
+  episode: LocalEpisode;
+  allPathNodes: LocalConceptNode[];
+  unlockedReadySiblings: LocalConceptNode[];
+  enableClosingQA: boolean;
+  onToggleClosingQA: (enabled: boolean) => void;
+  onSelectNode: (nodeId: string) => void;
+  onBackToHome: () => void;
+  onGoToPlanForRefuel: () => void;
+}
+
+export function renderInlineBold(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+export function TranceReader({
+  path,
+  node,
+  episode,
+  allPathNodes,
+  unlockedReadySiblings,
+  enableClosingQA,
+  onToggleClosingQA,
+  onSelectNode,
+  onBackToHome,
+  onGoToPlanForRefuel,
+}: TranceReaderProps) {
+  const [headerVisible, setHeaderVisible] = useState(true);
+  const [gkOpen, setGkOpen] = useState(false);
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
+  const [scrollRatio, setScrollRatio] = useState(0);
+  const [dwellSeconds, setDwellSeconds] = useState(0);
+  const [selectedOption, setSelectedOption] = useState<number | null>(null);
+  const [completedNow, setCompletedNow] = useState(
+    () => node.status === "completed" || node.status === "skipped"
+  );
+
+  const articleRef = useRef<HTMLElement | null>(null);
+  const initialRestoreDoneRef = useRef<string | null>(null);
+  const directionAnchorYRef = useRef(0);
+  const prevScrollYRef = useRef(0);
+  const lastDirectionRef = useRef<"up" | "down" | null>(null);
+  const completingRef = useRef(false);
+
+  const blocks = useMemo(
+    () => parseStoryBlocks(episode.bodyMarkdown),
+    [episode.bodyMarkdown]
+  );
+
+  const totalParagraphs = useMemo(
+    () => blocks.filter((b) => b.type === "paragraph").length,
+    [blocks]
+  );
+
+  const twistInsertParagraphIdx = useMemo(
+    () => Math.max(1, Math.floor(totalParagraphs * 0.65)),
+    [totalParagraphs]
+  );
+
+  // CRITICAL: Restore saved scroll position STRICTLY ONCE when opening a nodeId.
+  // Subsequent Dexie updates to `node.lastParagraphIndex` every 500ms MUST NEVER
+  // re-run scrollIntoView while the user is actively reading!
+  useEffect(() => {
+    if (initialRestoreDoneRef.current === node.id) {
+      return;
+    }
+    initialRestoreDoneRef.current = node.id;
+
+    if (node.status === "unlocked") {
+      const now = new Date().toISOString();
+      const updatedNode: LocalConceptNode = {
+        ...node,
+        status: "in_progress",
+        updatedAt: now,
+      };
+      const updatedPath: LocalPath = {
+        ...path,
+        lastActiveNodeId: node.id,
+        updatedAt: now,
+      };
+      void db.conceptNodes.put(updatedNode);
+      void db.paths.put(updatedPath);
+      void enqueueSyncMutations([
+        {
+          entityType: "node",
+          entityId: updatedNode.id,
+          action: "upsert",
+          payload: updatedNode,
+          updatedAt: now,
+        },
+        {
+          entityType: "path",
+          entityId: updatedPath.id,
+          action: "upsert",
+          payload: updatedPath,
+          updatedAt: now,
+        },
+      ]);
+    }
+
+    const savedParagraphIdx = node.lastParagraphIndex;
+    const timer = setTimeout(() => {
+      if (savedParagraphIdx > 0 && articleRef.current) {
+        const targetEl = articleRef.current.querySelector(
+          `[data-paragraph-index="${savedParagraphIdx}"]`
+        );
+        if (targetEl && "scrollIntoView" in targetEl) {
+          targetEl.scrollIntoView({
+            behavior: "instant" as ScrollBehavior,
+            block: "start",
+          });
+          const settledY = window.scrollY;
+          prevScrollYRef.current = settledY;
+          directionAnchorYRef.current = settledY;
+          return;
+        }
+      }
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+      prevScrollYRef.current = 0;
+      directionAnchorYRef.current = 0;
+    }, 50);
+
+    return () => clearTimeout(timer);
+  }, [node, path]);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        setDwellSeconds((prev) => prev + 1);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const progressSyncer = useMemo(
+    () =>
+      createScrollProgressSyncer({
+        onLocalPersist: async (targetNodeId, paragraphIdx) => {
+          const latest = await db.conceptNodes.get(targetNodeId);
+          if (
+            !latest ||
+            latest.status === "completed" ||
+            latest.lastParagraphIndex === paragraphIdx
+          ) {
+            return;
+          }
+          await db.conceptNodes.update(targetNodeId, {
+            lastParagraphIndex: paragraphIdx,
+            updatedAt: new Date().toISOString(),
+          });
+        },
+        onCloudFlush: async (targetNodeId, paragraphIdx) => {
+          const latest = await db.conceptNodes.get(targetNodeId);
+          if (!latest) return;
+          const now = new Date().toISOString();
+          const payload: LocalConceptNode = {
+            ...latest,
+            lastParagraphIndex: paragraphIdx,
+            updatedAt: now,
+          };
+          await enqueueSyncMutations([
+            {
+              entityType: "node",
+              entityId: payload.id,
+              action: "upsert",
+              payload,
+              updatedAt: now,
+            },
+          ]);
+        },
+      }),
+    []
+  );
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        void progressSyncer.flushImmediately();
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      void progressSyncer.flushImmediately();
+    };
+  }, [progressSyncer]);
+
+  // Cumulative anchor-based scroll tracking (prevents finger-lift micro-jitter popups)
+  useEffect(() => {
+    function handleScroll() {
+      const y = Math.max(0, window.scrollY);
+      const maxScroll = Math.max(
+        0,
+        document.documentElement.scrollHeight - window.innerHeight
+      );
+      const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, y / maxScroll)) : 1;
+      setScrollRatio(ratio);
+
+      const frameDelta = y - prevScrollYRef.current;
+      if (frameDelta > 0 && lastDirectionRef.current !== "down") {
+        lastDirectionRef.current = "down";
+        directionAnchorYRef.current = prevScrollYRef.current;
+      } else if (frameDelta < 0 && lastDirectionRef.current !== "up") {
+        lastDirectionRef.current = "up";
+        directionAnchorYRef.current = prevScrollYRef.current;
+      }
+      prevScrollYRef.current = y;
+
+      setHeaderVisible((prevVisible) => {
+        const nextVisible = computeNextNavVisibility({
+          previousScrollY: directionAnchorYRef.current,
+          currentScrollY: y,
+          currentlyVisible: prevVisible,
+          maxScrollY: maxScroll,
+        });
+        if (!nextVisible && prevVisible) {
+          setBranchMenuOpen(false);
+        }
+        return nextVisible;
+      });
+
+      if (articleRef.current) {
+        const paragraphs = articleRef.current.querySelectorAll(
+          "[data-paragraph-index]"
+        );
+        const viewportMid = window.innerHeight * 0.45;
+        let activeIdx = 0;
+        paragraphs.forEach((el) => {
+          const rect = el.getBoundingClientRect();
+          if (rect.top <= viewportMid) {
+            const parsed = Number(el.getAttribute("data-paragraph-index") ?? 0);
+            if (!Number.isNaN(parsed)) activeIdx = parsed;
+          }
+        });
+        progressSyncer.recordScroll(node.id, activeIdx);
+      }
+    }
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, [node.id, progressSyncer]);
+
+  const markLessonCompleted = useCallback(async () => {
+    if (completingRef.current || completedNow) return;
+    completingRef.current = true;
+
+    const now = new Date().toISOString();
+    const completedNode: LocalConceptNode = {
+      ...node,
+      status: "completed",
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    };
+
+    await db.conceptNodes.put(completedNode);
+    const newlyUnlocked = await recomputePathUnlocks(path.id);
+    const updatedPath: LocalPath = {
+      ...path,
+      lastActiveNodeId: null,
+      updatedAt: now,
+    };
+    await db.paths.put(updatedPath);
+
+    await enqueueSyncMutations([
+      {
+        entityType: "path",
+        entityId: updatedPath.id,
+        action: "upsert",
+        payload: updatedPath,
+        updatedAt: now,
+      },
+      {
+        entityType: "node",
+        entityId: completedNode.id,
+        action: "upsert",
+        payload: completedNode,
+        updatedAt: now,
+      },
+      ...newlyUnlocked.map((child) => ({
+        entityType: "node" as const,
+        entityId: child.id,
+        action: "upsert" as const,
+        payload: child,
+        updatedAt: child.updatedAt,
+      })),
+    ]);
+
+    setCompletedNow(true);
+  }, [completedNow, node, path]);
+
+  const hasValidCheck =
+    Boolean(episode.closingCheck) &&
+    (episode.closingCheck?.options.length ?? 0) >= 2;
+  const effectiveQAEnabled = enableClosingQA && hasValidCheck;
+
+  const implicitState = evaluateImplicitScrollCompletion({
+    enableClosingQA: effectiveQAEnabled,
+    scrollProgressRatio: scrollRatio,
+    dwellSeconds,
+    alreadyCompleted: completedNow,
+  });
+
+  useEffect(() => {
+    if (implicitState.shouldAutoComplete) {
+      void markLessonCompleted();
+    }
+  }, [implicitState.shouldAutoComplete, markLessonCompleted]);
+
+  async function handleClearCurrentChapter() {
+    const now = new Date().toISOString();
+    const resetNode: LocalConceptNode = {
+      ...node,
+      hasContent: false,
+      lastParagraphIndex: 0,
+      status: "unlocked",
+      updatedAt: now,
+    };
+    await db.transaction("rw", db.episodes, db.conceptNodes, async () => {
+      await db.episodes.delete(node.id);
+      await db.conceptNodes.put(resetNode);
+    });
+    await enqueueSyncMutations([
+      {
+        entityType: "episode",
+        entityId: node.id,
+        action: "delete",
+        updatedAt: now,
+      },
+      {
+        entityType: "node",
+        entityId: resetNode.id,
+        action: "upsert",
+        resetStatus: true,
+        payload: resetNode,
+        updatedAt: now,
+      },
+    ]);
+    setChecklistOpen(false);
+    onGoToPlanForRefuel();
+  }
+
+  const nextUpNode = useMemo(() => {
+    const remainingReady = allPathNodes.filter(
+      (n) =>
+        n.id !== node.id &&
+        n.hasContent &&
+        (n.status === "unlocked" || n.status === "in_progress")
+    );
+    return remainingReady.at(0) ?? null;
+  }, [allPathNodes, node.id]);
+
+  const [seg1, seg2, seg3] = computeThreeSegmentProgress(scrollRatio);
+  const siblingPosition =
+    unlockedReadySiblings.findIndex((s) => s.id === node.id) + 1;
+
+  return (
+    <div className="min-h-dvh pb-28">
+      <div className="fixed top-0 left-0 right-0 z-50 grid grid-cols-3 gap-1 px-0.5 bg-transparent pointer-events-none">
+        {[seg1, seg2, seg3].map((pct, idx) => (
+          <div
+            key={idx}
+            className="h-[2.5px] w-full overflow-hidden"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+          >
+            <div
+              className="h-full transition-all duration-150"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+
+      <header
+        className={`sticky top-0.5 z-40 border-b backdrop-blur-md px-4 py-3 transition-transform duration-300 ${
+          headerVisible ? "translate-y-0" : "-translate-y-full"
+        }`}
+        style={{
+          backgroundColor:
+            "color-mix(in srgb, var(--bg-canvas) 90%, transparent)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="max-w-2xl mx-auto flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onBackToHome}
+            className="inline-flex items-center gap-1.5 text-xs font-bold py-1.5 px-2.5 rounded-xl border cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Home
+          </button>
+
+          {unlockedReadySiblings.length > 1 ? (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setBranchMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 text-xs font-bold py-1.5 px-3 rounded-xl border cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--accent-curiosity)",
+                  color: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {siblingPosition || 1} of {unlockedReadySiblings.length} Unlocked
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+
+              {branchMenuOpen && (
+                <div
+                  className="absolute left-1/2 -translate-x-1/2 mt-2 w-64 rounded-2xl border p-2 shadow-xl z-50 space-y-1"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  {unlockedReadySiblings.map((sib) => (
+                    <button
+                      key={sib.id}
+                      type="button"
+                      onClick={() => {
+                        setBranchMenuOpen(false);
+                        onSelectNode(sib.id);
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                      style={{
+                        backgroundColor:
+                          sib.id === node.id ? "var(--bg-card)" : "transparent",
+                        color:
+                          sib.id === node.id
+                            ? "var(--accent-curiosity)"
+                            : "var(--text-body)",
+                        fontFamily: "var(--font-heading), sans-serif",
+                      }}
+                    >
+                      {sib.nodeKey} · {sib.microTitle}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <span
+              className="text-xs font-bold truncate max-w-[180px]"
+              style={{
+                color: "var(--text-muted)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {path.title}
+            </span>
+          )}
+
+          <button
+            type="button"
+            aria-label="Open Path Checklist Menu"
+            onClick={() => setChecklistOpen(true)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold py-1.5 px-2.5 rounded-xl border cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      <article ref={articleRef} className="story-reader pt-7">
+        <div
+          className="rounded-2xl border p-5 mb-8 space-y-3"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div
+            className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            <span style={{ color: "var(--accent-curiosity)" }}>
+              {path.title} · {node.nodeKey}
+            </span>
+            {completedNow && (
+              <span style={{ color: "var(--accent-mastery)" }}>Mastered</span>
+            )}
+          </div>
+
+          <h1
+            className="text-2xl font-extrabold leading-tight"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            {node.microTitle}
+          </h1>
+
+          <div
+            className="pt-2 border-t"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <div
+              className="text-[11px] font-bold uppercase tracking-wider mb-1 flex items-center gap-1"
+              style={{
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Core Question
+            </div>
+            <p className="text-base font-bold mb-0 leading-snug">
+              {node.intrigueQuestion}
+            </p>
+          </div>
+
+          {episode.gkNotes.length > 0 && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setGkOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                <Sparkles
+                  className="w-3.5 h-3.5"
+                  style={{ color: "var(--accent-curiosity)" }}
+                />
+                {episode.gkNotes.length} Prerequisite Note
+                {episode.gkNotes.length > 1 ? "s" : ""}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${
+                    gkOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {gkOpen && (
+                <ul
+                  className="mt-2.5 p-3.5 rounded-xl border space-y-2 text-sm"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  {episode.gkNotes.map((note, idx) => (
+                    <li key={idx} className="leading-snug">
+                      {renderInlineBold(note)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+
+        {blocks.map((block, idx) => {
+          if (block.type === "heading") {
+            return <h3 key={`h-${idx}`}>{block.text}</h3>;
+          }
+
+          const showTwistAfterThis =
+            Boolean(episode.twistCallout) &&
+            block.paragraphIndex === twistInsertParagraphIdx;
+
+          return (
+            <React.Fragment key={`p-${block.paragraphIndex}`}>
+              <p data-paragraph-index={block.paragraphIndex}>
+                {renderInlineBold(block.text)}
+              </p>
+
+              {showTwistAfterThis && episode.twistCallout && (
+                <aside
+                  className="my-7 p-4 rounded-2xl border-l-4"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderLeftColor: "var(--accent-curiosity)",
+                  }}
+                >
+                  <div
+                    className="text-xs font-extrabold uppercase tracking-wider mb-1.5 flex items-center gap-1.5"
+                    style={{
+                      color: "var(--accent-curiosity)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {(episode.twistType || "Expert Insight").replace(/_/g, " ")}
+                  </div>
+                  <p className="text-base font-medium mb-0 leading-relaxed">
+                    {renderInlineBold(episode.twistCallout)}
+                  </p>
+                </aside>
+              )}
+            </React.Fragment>
+          );
+        })}
+
+        <section
+          className="mt-10 pt-6 border-t space-y-4"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          {effectiveQAEnabled && episode.closingCheck && (
+            <div
+              className="rounded-2xl border p-5 space-y-3.5"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--border-subtle)",
+              }}
+            >
+              <div
+                className="text-xs font-extrabold uppercase tracking-wider"
+                style={{
+                  color: completedNow
+                    ? "var(--accent-mastery)"
+                    : "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Concept Verification Check
+              </div>
+              <p className="text-base font-bold mb-2 leading-snug">
+                {episode.closingCheck.question}
+              </p>
+
+              <div className="space-y-2">
+                {episode.closingCheck.options.map((opt, idx) => {
+                  const isPicked = selectedOption === idx;
+                  const isCorrect = idx === episode.closingCheck?.correctIndex;
+
+                  let borderCol = "var(--border-subtle)";
+                  if (isPicked && isCorrect) {
+                    borderCol = "var(--accent-mastery)";
+                  } else if (isPicked && !isCorrect) {
+                    borderCol = "var(--accent-curiosity)";
+                  }
+
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setSelectedOption(idx);
+                        if (isCorrect) {
+                          void markLessonCompleted();
+                        }
+                      }}
+                      className="w-full text-left px-4 py-3 rounded-xl border text-sm font-semibold cursor-pointer transition-all"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: borderCol,
+                      }}
+                    >
+                      {opt}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedOption !== null &&
+                selectedOption !== episode.closingCheck.correctIndex && (
+                  <p
+                    className="text-xs font-bold mb-0"
+                    style={{ color: "var(--accent-curiosity)" }}
+                  >
+                    Not quite—re-check the mechanism and try another option!
+                  </p>
+                )}
+            </div>
+          )}
+
+          {!effectiveQAEnabled &&
+            !completedNow &&
+            implicitState.showManualFastSkimPrompt && (
+              <div
+                className="rounded-2xl border p-5 text-center space-y-3"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <p
+                  className="text-xs mb-0"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Reached the end quickly—ready to mark this module mastered and
+                  unlock dependent concepts?
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void markLessonCompleted()}
+                  className="px-5 py-2.5 rounded-xl text-xs font-bold text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-mastery)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Mark Completed &amp; Unlock Children
+                </button>
+              </div>
+            )}
+
+          {completedNow && (
+            <div
+              className="rounded-2xl border p-5 flex flex-col sm:flex-row items-center justify-between gap-4"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--accent-mastery)",
+              }}
+            >
+              <div className="flex items-center gap-2.5">
+                <CheckCircle2
+                  className="w-5 h-5 shrink-0"
+                  style={{ color: "var(--accent-mastery)" }}
+                />
+                <div>
+                  <div
+                    className="text-sm font-extrabold"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    Module Mastered!
+                  </div>
+                  <div
+                    className="text-xs"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {nextUpNode
+                      ? `Up next: ${nextUpNode.microTitle}`
+                      : "All hydrated modules in this Path completed."}
+                  </div>
+                </div>
+              </div>
+
+              {nextUpNode ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectNode(nextUpNode.id)}
+                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl font-bold text-xs text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Next Unlocked Module
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onGoToPlanForRefuel}
+                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl font-bold text-xs text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Generate Next Batch in Plan &rarr;
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      </article>
+
+      {checklistOpen && (
+        <div
+          onClick={() => setChecklistOpen(false)}
+          role="presentation"
+          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs cursor-pointer"
+        >
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Path Progress Checklist"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm h-full border-l p-5 overflow-y-auto flex flex-col justify-between gap-6 cursor-default"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="space-y-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2
+                    className="text-base font-extrabold"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    {path.title}
+                  </h2>
+                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                    Completed vs. Remaining Modules
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChecklistOpen(false)}
+                  className="p-2 rounded-full border cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div
+                className="flex items-center justify-between p-3.5 rounded-xl border"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <span
+                  className="text-xs font-bold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  Closing Q&amp;A Check
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enableClosingQA}
+                  onClick={() => onToggleClosingQA(!enableClosingQA)}
+                  className="w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: enableClosingQA
+                      ? "var(--accent-mastery)"
+                      : "var(--border-subtle)",
+                  }}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                      enableClosingQA ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {allPathNodes.map((item) => {
+                  const isDone =
+                    item.status === "completed" || item.status === "skipped";
+                  const isReadable =
+                    item.hasContent &&
+                    (item.status === "unlocked" ||
+                      item.status === "in_progress" ||
+                      isDone);
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={!isReadable}
+                      onClick={() => {
+                        if (isReadable) {
+                          setChecklistOpen(false);
+                          onSelectNode(item.id);
+                        }
+                      }}
+                      className="w-full text-left p-3 rounded-xl border flex items-start gap-2.5 disabled:opacity-55 cursor-pointer disabled:cursor-not-allowed"
+                      style={{
+                        backgroundColor:
+                          item.id === node.id
+                            ? "var(--bg-card)"
+                            : "transparent",
+                        borderColor:
+                          item.id === node.id
+                            ? "var(--accent-curiosity)"
+                            : "var(--border-subtle)",
+                      }}
+                    >
+                      {isDone ? (
+                        <CheckCircle2
+                          className="w-4 h-4 mt-0.5 shrink-0"
+                          style={{ color: "var(--accent-mastery)" }}
+                        />
+                      ) : item.status === "locked" ? (
+                        <Lock
+                          className="w-4 h-4 mt-0.5 shrink-0"
+                          style={{ color: "var(--text-muted)" }}
+                        />
+                      ) : (
+                        <CircleDot
+                          className="w-4 h-4 mt-0.5 shrink-0"
+                          style={{ color: "var(--accent-curiosity)" }}
+                        />
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className="text-xs font-extrabold leading-snug"
+                          style={{
+                            fontFamily: "var(--font-heading), sans-serif",
+                          }}
+                        >
+                          {item.nodeKey} · {item.microTitle}
+                        </div>
+                        <div
+                          className="text-[11px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {isDone
+                            ? item.status === "skipped"
+                              ? "Skipped (Known)"
+                              : "Completed"
+                            : item.status === "locked"
+                              ? `Needs: ${item.prerequisites.join(", ")}`
+                              : item.hasContent
+                                ? "Ready to Read"
+                                : "Unlocked · Needs Text in Plan"}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleClearCurrentChapter()}
+              className="w-full py-2.5 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Clear &amp; Re-Paste This Module
+            </button>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/FeedStream.tsx" action="update">
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLiveQuery } from "dexie-react-hooks";
+import {
+  Zap,
+  RotateCw,
+  ChevronDown,
+  Sparkles,
+  CheckCircle2,
+  ArrowDown,
+} from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import {
+  db,
+  recomputePathUnlocks,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  buildInterleavedFeedQueue,
+  pickNextHookAfterSkip,
+  type FeedQueueItem,
+} from "@/lib/feed-engine";
+import {
+  computeThreeSegmentProgress,
+  evaluateImplicitScrollCompletion,
+  parseStoryBlocks,
+} from "@/lib/reader-engine";
+import { enqueueSyncMutations } from "@/lib/sync-client";
+import { renderInlineBold } from "@/components/TranceReader";
+
+interface FeedStreamProps {
+  user: PublicUser;
+  onOpenPlanStudio: () => void;
+}
+
+interface FeedChapterSurfaceProps {
+  currentItem: FeedQueueItem;
+  episode: LocalEpisode;
+  nextCandidate: FeedQueueItem | null;
+  feedQAEnabled: boolean;
+  onToggleFeedQA: () => void;
+  onSkipHook: () => void;
+  skipToast: string | null;
+  onAdvanceToNode: (nodeId: string) => void;
+  onOpenPlanStudio: () => void;
+}
+
+function FeedChapterSurface({
+  currentItem,
+  episode,
+  nextCandidate,
+  feedQAEnabled,
+  onToggleFeedQA,
+  onSkipHook,
+  skipToast,
+  onAdvanceToNode,
+  onOpenPlanStudio,
+}: FeedChapterSurfaceProps) {
+  const { path, node } = currentItem;
+  const [gkOpen, setGkOpen] = useState(false);
+  const [scrollRatio, setScrollRatio] = useState(0);
+  const [dwellSeconds, setDwellSeconds] = useState(0);
+  const [selectedOption, setSelectedOption] = useState<number | null>(null);
+  const [completedNow, setCompletedNow] = useState(false);
+
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const completingRef = useRef(false);
+
+  const blocks = useMemo(
+    () => parseStoryBlocks(episode.bodyMarkdown),
+    [episode.bodyMarkdown]
+  );
+
+  const totalParagraphs = useMemo(
+    () => blocks.filter((b) => b.type === "paragraph").length,
+    [blocks]
+  );
+
+  const twistInsertParagraphIdx = useMemo(
+    () => Math.max(1, Math.floor(totalParagraphs * 0.65)),
+    [totalParagraphs]
+  );
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  }, []);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        setDwellSeconds((prev) => prev + 1);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    function handleScroll() {
+      const y = Math.max(0, window.scrollY);
+      const docHeight =
+        document.documentElement.scrollHeight - window.innerHeight;
+      const ratio = docHeight > 0 ? Math.min(1, Math.max(0, y / docHeight)) : 1;
+      setScrollRatio(ratio);
+    }
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, []);
+
+  const markCompletedInFeed = useCallback(async () => {
+    if (completingRef.current || completedNow) return;
+    completingRef.current = true;
+
+    const now = new Date().toISOString();
+    const completedNode: LocalConceptNode = {
+      ...node,
+      status: "completed",
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    };
+
+    await db.conceptNodes.put(completedNode);
+    const newlyUnlocked = await recomputePathUnlocks(path.id);
+    const updatedPath: LocalPath = {
+      ...path,
+      lastActiveNodeId: null,
+      updatedAt: now,
+    };
+    await db.paths.put(updatedPath);
+
+    await enqueueSyncMutations([
+      {
+        entityType: "path",
+        entityId: updatedPath.id,
+        action: "upsert",
+        payload: updatedPath,
+        updatedAt: now,
+      },
+      {
+        entityType: "node",
+        entityId: completedNode.id,
+        action: "upsert",
+        payload: completedNode,
+        updatedAt: now,
+      },
+      ...newlyUnlocked.map((child) => ({
+        entityType: "node" as const,
+        entityId: child.id,
+        action: "upsert" as const,
+        payload: child,
+        updatedAt: child.updatedAt,
+      })),
+    ]);
+
+    setCompletedNow(true);
+  }, [completedNow, node, path]);
+
+  const hasValidCheck =
+    Boolean(episode.closingCheck) &&
+    (episode.closingCheck?.options.length ?? 0) >= 2;
+  const effectiveQA = feedQAEnabled && hasValidCheck;
+
+  const implicitState = evaluateImplicitScrollCompletion({
+    enableClosingQA: effectiveQA,
+    scrollProgressRatio: scrollRatio,
+    dwellSeconds,
+    alreadyCompleted: completedNow,
+  });
+
+  useEffect(() => {
+    if (implicitState.shouldAutoComplete) {
+      void markCompletedInFeed();
+    }
+  }, [implicitState.shouldAutoComplete, markCompletedInFeed]);
+
+  function handleTouchStart(e: React.TouchEvent) {
+    const touch = e.touches.item(0);
+    if (!touch) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  }
+
+  function handleTouchEnd(e: React.TouchEvent) {
+    const start = touchStartRef.current;
+    const touch = e.changedTouches.item(0);
+    touchStartRef.current = null;
+    if (!start || !touch) return;
+
+    const deltaX = touch.clientX - start.x;
+    const deltaY = touch.clientY - start.y;
+    if (Math.abs(deltaX) > 55 && Math.abs(deltaX) > Math.abs(deltaY) * 1.4) {
+      onSkipHook();
+    }
+  }
+
+  const [seg1, seg2, seg3] = computeThreeSegmentProgress(scrollRatio);
+
+  return (
+    <div className="min-h-dvh pb-28">
+      <div className="fixed top-0 left-0 right-0 z-50 grid grid-cols-3 gap-1 px-0.5 bg-transparent pointer-events-none">
+        {[seg1, seg2, seg3].map((pct, idx) => (
+          <div
+            key={idx}
+            className="h-[2.5px] w-full overflow-hidden"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+          >
+            <div
+              className="h-full transition-all duration-150"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+
+      <div className="story-reader pt-4">
+        <div className="flex items-center justify-between gap-2 mb-4">
+          <button
+            type="button"
+            onClick={onSkipHook}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold cursor-pointer transition-transform active:scale-95"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <RotateCw
+              className="w-3.5 h-3.5"
+              style={{ color: "var(--accent-curiosity)" }}
+            />
+            Skip Question
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleFeedQA}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: feedQAEnabled
+                ? "var(--accent-mastery)"
+                : "var(--border-subtle)",
+              color: feedQAEnabled
+                ? "var(--accent-mastery)"
+                : "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Closing Q&amp;A: {feedQAEnabled ? "ON" : "OFF"}
+          </button>
+        </div>
+
+        {skipToast && (
+          <div
+            role="status"
+            className="mb-4 px-3.5 py-2 rounded-xl border text-xs font-bold text-center"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {skipToast}
+          </div>
+        )}
+
+        <div
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className="min-h-[62dvh] flex flex-col justify-between rounded-3xl border p-6 sm:p-8 mb-10"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider border"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              {path.title}
+            </span>
+
+            <span
+              className="text-xs font-bold"
+              style={{
+                color: "var(--text-muted)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {node.nodeKey}
+            </span>
+          </div>
+
+          <div className="my-8 space-y-4">
+            <p
+              className="text-2xl sm:text-3xl font-extrabold leading-snug mb-0"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              {node.intrigueQuestion}
+            </p>
+            <p
+              className="text-sm font-semibold mb-0"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {node.microTitle}
+            </p>
+
+            {episode.gkNotes.length > 0 && (
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => setGkOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  <Sparkles
+                    className="w-3.5 h-3.5"
+                    style={{ color: "var(--accent-curiosity)" }}
+                  />
+                  {episode.gkNotes.length} Prerequisite Note
+                  {episode.gkNotes.length > 1 ? "s" : ""}
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      gkOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+
+                {gkOpen && (
+                  <ul
+                    className="mt-2.5 p-3.5 rounded-xl border space-y-2 text-sm"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    {episode.gkNotes.map((note, idx) => (
+                      <li key={idx} className="leading-snug">
+                        {renderInlineBold(note)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div
+            className="flex items-center justify-between text-xs font-bold pt-4 border-t"
+            style={{
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <span>Scroll down to read deep dive</span>
+            <span>Swipe left/right to switch topic</span>
+          </div>
+        </div>
+
+        {blocks.map((block, idx) => {
+          if (block.type === "heading") {
+            return <h3 key={`fh-${idx}`}>{block.text}</h3>;
+          }
+
+          const showTwistAfter =
+            Boolean(episode.twistCallout) &&
+            block.paragraphIndex === twistInsertParagraphIdx;
+
+          return (
+            <React.Fragment key={`fp-${block.paragraphIndex}`}>
+              <p>{renderInlineBold(block.text)}</p>
+
+              {showTwistAfter && episode.twistCallout && (
+                <aside
+                  className="my-7 p-4 rounded-2xl border-l-4"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderLeftColor: "var(--accent-curiosity)",
+                  }}
+                >
+                  <div
+                    className="text-xs font-extrabold uppercase tracking-wider mb-1.5 flex items-center gap-1.5"
+                    style={{
+                      color: "var(--accent-curiosity)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {(episode.twistType || "Expert Insight").replace(/_/g, " ")}
+                  </div>
+                  <p className="text-base font-medium mb-0 leading-relaxed">
+                    {renderInlineBold(episode.twistCallout)}
+                  </p>
+                </aside>
+              )}
+            </React.Fragment>
+          );
+        })}
+
+        <section
+          className="mt-12 pt-8 border-t space-y-5"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          {effectiveQA && episode.closingCheck && (
+            <div
+              className="rounded-2xl border p-5 space-y-3.5"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--border-subtle)",
+              }}
+            >
+              <div
+                className="text-xs font-extrabold uppercase tracking-wider"
+                style={{
+                  color: completedNow
+                    ? "var(--accent-mastery)"
+                    : "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Concept Verification Check
+              </div>
+              <p className="text-base font-bold mb-2 leading-snug">
+                {episode.closingCheck.question}
+              </p>
+
+              <div className="space-y-2">
+                {episode.closingCheck.options.map((opt, idx) => {
+                  const isPicked = selectedOption === idx;
+                  const isCorrect = idx === episode.closingCheck?.correctIndex;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setSelectedOption(idx);
+                        if (isCorrect) {
+                          void markCompletedInFeed();
+                        }
+                      }}
+                      className="w-full text-left px-4 py-3 rounded-xl border text-sm font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor:
+                          isPicked && isCorrect
+                            ? "var(--accent-mastery)"
+                            : isPicked
+                              ? "var(--accent-curiosity)"
+                              : "var(--border-subtle)",
+                      }}
+                    >
+                      {opt}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {!effectiveQA &&
+            !completedNow &&
+            implicitState.showManualFastSkimPrompt && (
+              <div
+                className="rounded-2xl border p-4 text-center space-y-2.5"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <p
+                  className="text-xs mb-0"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Scrolled fast—confirm mastery to unlock downstream concepts:
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void markCompletedInFeed()}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-mastery)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Complete &amp; Unlock Children
+                </button>
+              </div>
+            )}
+
+          {nextCandidate ? (
+            <div
+              onClick={() => {
+                if (completedNow || !effectiveQA) {
+                  onAdvanceToNode(nextCandidate.node.id);
+                }
+              }}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (completedNow || !effectiveQA)) {
+                  onAdvanceToNode(nextCandidate.node.id);
+                }
+              }}
+              className="rounded-3xl border p-6 space-y-3 cursor-pointer transition-all hover:shadow-sm"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            >
+              <div className="flex items-center justify-between text-xs font-extrabold uppercase tracking-wider">
+                <span
+                  className="inline-flex items-center gap-1.5"
+                  style={{
+                    color: completedNow
+                      ? "var(--accent-mastery)"
+                      : "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {completedNow && <CheckCircle2 className="w-4 h-4" />}
+                  Next Up · {nextCandidate.path.title}
+                </span>
+                <ArrowDown
+                  className="w-4 h-4"
+                  style={{ color: "var(--accent-curiosity)" }}
+                />
+              </div>
+
+              <p
+                className="text-lg font-extrabold mb-0 leading-snug"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                {nextCandidate.node.intrigueQuestion}
+              </p>
+
+              <div
+                className="text-xs font-bold"
+                style={{
+                  color: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Tap to dive into {nextCandidate.node.microTitle} &rarr;
+              </div>
+            </div>
+          ) : completedNow ? (
+            <div
+              className="rounded-2xl border p-6 text-center space-y-3"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--accent-mastery)",
+              }}
+            >
+              <CheckCircle2
+                className="w-7 h-7 mx-auto"
+                style={{ color: "var(--accent-mastery)" }}
+              />
+              <div
+                className="text-base font-extrabold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                Stream Complete!
+              </div>
+              <button
+                type="button"
+                onClick={onOpenPlanStudio}
+                className="px-5 py-2.5 rounded-xl font-bold text-xs text-white cursor-pointer"
+                style={{
+                  backgroundColor: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Generate Next 3 Modules in Plan &rarr;
+              </button>
+            </div>
+          ) : null}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export function FeedStream({ user, onOpenPlanStudio }: FeedStreamProps) {
+  const [feedQAEnabled, setFeedQAEnabled] = useState(false);
+  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [skipToast, setSkipToast] = useState<string | null>(null);
+
+  const paths = useLiveQuery(
+    () => db.paths.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalPath[]
+  );
+
+  const nodes = useLiveQuery(
+    () => db.conceptNodes.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalConceptNode[]
+  );
+
+  const queue = useMemo(
+    () => buildInterleavedFeedQueue(paths, nodes),
+    [paths, nodes]
+  );
+
+  const currentItem = useMemo(() => {
+    if (queue.length === 0) return null;
+    if (focusedNodeId) {
+      const found = queue.find((item) => item.node.id === focusedNodeId);
+      if (found) return found;
+    }
+    return queue.at(0) ?? null;
+  }, [queue, focusedNodeId]);
+
+  const currentEpisode = useLiveQuery(
+    async () =>
+      currentItem ? ((await db.episodes.get(currentItem.node.id)) ?? null) : null,
+    [currentItem?.node.id],
+    null as LocalEpisode | null
+  );
+
+  const nextCandidate = useMemo(() => {
+    if (!currentItem || queue.length <= 1) return null;
+    const { next } = pickNextHookAfterSkip({
+      queue,
+      currentNodeId: currentItem.node.id,
+    });
+    return next && next.node.id !== currentItem.node.id ? next : null;
+  }, [queue, currentItem]);
+
+  function handleSkipHook() {
+    const { next, onlyOneAvailable } = pickNextHookAfterSkip({
+      queue,
+      currentNodeId: currentItem?.node.id ?? null,
+    });
+
+    if (onlyOneAvailable) {
+      setSkipToast("Only 1 unlocked module ready right now.");
+      setTimeout(() => setSkipToast(null), 2200);
+      return;
+    }
+
+    if (next) {
+      setSkipToast(null);
+      setFocusedNodeId(next.node.id);
+    }
+  }
+
+  if (queue.length === 0) {
+    return (
+      <div className="max-w-xl mx-auto px-5 pt-10">
+        <div
+          className="rounded-3xl border p-8 text-center space-y-4"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <Sparkles
+            className="w-9 h-9 mx-auto"
+            style={{ color: "var(--accent-mastery)" }}
+          />
+          <h2
+            className="text-xl font-extrabold"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            All Caught Up Across Active Paths
+          </h2>
+          <p className="text-sm leading-relaxed" style={{ color: "var(--text-muted)" }}>
+            Every hydrated module in your unpaused Learning Paths has been
+            completed (or no modules have been pasted yet). Generate your next
+            3-module technical batch in Plan Studio!
+          </p>
+          <button
+            type="button"
+            onClick={onOpenPlanStudio}
+            className="px-5 py-3 rounded-xl font-bold text-sm text-white cursor-pointer"
+            style={{
+              backgroundColor: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Generate Next 3 Modules in Plan &rarr;
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentItem || !currentEpisode) {
+    return <div className="min-h-dvh" />;
+  }
+
+  return (
+    <FeedChapterSurface
+      key={currentItem.node.id}
+      currentItem={currentItem}
+      episode={currentEpisode}
+      nextCandidate={nextCandidate}
+      feedQAEnabled={feedQAEnabled}
+      onToggleFeedQA={() => setFeedQAEnabled((prev) => !prev)}
+      onSkipHook={handleSkipHook}
+      skipToast={skipToast}
+      onAdvanceToNode={(nextId) => setFocusedNodeId(nextId)}
+      onOpenPlanStudio={onOpenPlanStudio}
+    />
+  );
+}
+</file>
+
+<file path="components/PlanStudio.tsx" action="update">
+"use client";
+
+import React, { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
+import { useLiveQuery } from "dexie-react-hooks";
+import {
+  Plus,
+  Copy,
+  Check,
+  ArrowLeft,
+  Sparkles,
+  FilePlus2,
+  RotateCcw,
+  FastForward,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import {
+  db,
+  recomputePathUnlocks,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  buildStage1BlueprintPrompt,
+  buildStage2BatchPrompt,
+  parseStage1Blueprint,
+  parseStage2Episodes,
+  pickNextNodesForBatchPrompt,
+} from "@/lib/llm-pipeline";
+import {
+  buildEpisodeBatchOutbox,
+  buildPathUpsertOutbox,
+  enqueueSyncMutations,
+} from "@/lib/sync-client";
+
+const DagGraphCanvas = dynamic(() => import("@/components/DagGraphCanvas"), {
+  ssr: false,
+  loading: () => (
+    <div
+      className="w-full h-[420px] rounded-2xl border flex items-center justify-center text-sm font-bold"
+      style={{
+        backgroundColor: "var(--bg-canvas)",
+        borderColor: "var(--border-subtle)",
+        color: "var(--text-muted)",
+      }}
+    >
+      Loading Prerequisite DAG...
+    </div>
+  ),
+});
+
+interface PlanStudioProps {
+  user: PublicUser;
+}
+
+export function PlanStudio({ user }: PlanStudioProps) {
+  const [activePathId, setActivePathId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [targetOutcome, setTargetOutcome] = useState("");
+  const [baselineGkInput, setBaselineGkInput] = useState("");
+  const [blueprintJsonInput, setBlueprintJsonInput] = useState("");
+  const [stage1Copied, setStage1Copied] = useState(false);
+  const [stage1Error, setStage1Error] = useState<string | null>(null);
+
+  const [pasteDrawerOpen, setPasteDrawerOpen] = useState(false);
+  const [stage2RawInput, setStage2RawInput] = useState("");
+  const [stage2Copied, setStage2Copied] = useState(false);
+  const [singleNodeCopied, setSingleNodeCopied] = useState(false);
+  const [stage2Message, setStage2Message] = useState<{
+    type: "error" | "success";
+    text: string;
+  } | null>(null);
+
+  const paths = useLiveQuery(
+    () =>
+      db.paths
+        .where("userId")
+        .equals(user.id)
+        .reverse()
+        .sortBy("updatedAt"),
+    [user.id],
+    [] as LocalPath[]
+  );
+
+  const allUserNodes = useLiveQuery(
+    () => db.conceptNodes.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalConceptNode[]
+  );
+
+  const activePath = useMemo(
+    () => paths.find((p) => p.id === activePathId) ?? null,
+    [paths, activePathId]
+  );
+
+  const activePathNodes = useMemo(
+    () => allUserNodes.filter((n) => n.pathId === activePathId),
+    [allUserNodes, activePathId]
+  );
+
+  const selectedNode = useMemo(
+    () =>
+      activePathNodes.find((n) => n.id === selectedNodeId) ??
+      activePathNodes.at(0) ??
+      null,
+    [activePathNodes, selectedNodeId]
+  );
+
+  const selectedEpisode = useLiveQuery(
+    async () =>
+      selectedNode ? (await db.episodes.get(selectedNode.id)) ?? null : null,
+    [selectedNode?.id],
+    null as LocalEpisode | null
+  );
+
+  const nextBatchNodes = useMemo(
+    () => pickNextNodesForBatchPrompt(activePathNodes, 3),
+    [activePathNodes]
+  );
+
+  async function copyTextToClipboard(
+    text: string,
+    onDone: () => void
+  ): Promise<void> {
+    await navigator.clipboard.writeText(text);
+    onDone();
+  }
+
+  function parseGkListInput(raw: string): string[] {
+    return raw
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  async function handleCopyStage1Prompt() {
+    if (!targetOutcome.trim()) {
+      setStage1Error(
+        "Enter what you want to learn first so the prompt includes it."
+      );
+      return;
+    }
+    setStage1Error(null);
+    const prompt = buildStage1BlueprintPrompt({
+      targetOutcome,
+      baselineGk: parseGkListInput(baselineGkInput),
+    });
+    await copyTextToClipboard(prompt, () => {
+      setStage1Copied(true);
+      setTimeout(() => setStage1Copied(false), 2500);
+    });
+  }
+
+  async function handleCreatePathFromBlueprint(e: React.FormEvent) {
+    e.preventDefault();
+    setStage1Error(null);
+
+    const parsed = parseStage1Blueprint(blueprintJsonInput);
+    if (!parsed.ok) {
+      setStage1Error(parsed.error);
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const pathId = crypto.randomUUID();
+    const baselineGk = parseGkListInput(baselineGkInput);
+
+    const newPath: LocalPath = {
+      id: pathId,
+      userId: user.id,
+      title: parsed.data.pathTitle,
+      targetOutcome: targetOutcome.trim() || parsed.data.pathTitle,
+      baselineGk,
+      isPaused: false,
+      lastActiveNodeId: null,
+      updatedAt: now,
+    };
+
+    const createdNodes: LocalConceptNode[] = parsed.data.nodes.map((spec) => ({
+      id: crypto.randomUUID(),
+      nodeKey: spec.nodeKey,
+      userId: user.id,
+      pathId,
+      microTitle: spec.microTitle,
+      coreConcept: spec.coreConcept,
+      intrigueQuestion: spec.intrigueQuestion,
+      prerequisites: spec.prerequisites,
+      status: spec.prerequisites.length === 0 ? "unlocked" : "locked",
+      hasContent: false,
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    }));
+
+    await db.transaction("rw", db.paths, db.conceptNodes, async () => {
+      await db.paths.add(newPath);
+      await db.conceptNodes.bulkAdd(createdNodes);
+    });
+
+    await enqueueSyncMutations(buildPathUpsertOutbox(newPath, createdNodes));
+
+    setTargetOutcome("");
+    setBaselineGkInput("");
+    setBlueprintJsonInput("");
+    setAddModalOpen(false);
+    setActivePathId(pathId);
+    setSelectedNodeId(createdNodes.at(0)?.id ?? null);
+  }
+
+  async function handleCopyNextBatchPrompt() {
+    if (!activePath || nextBatchNodes.length === 0) return;
+
+    const completedTitles = activePathNodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.microTitle);
+
+    const prompt = buildStage2BatchPrompt({
+      pathTitle: activePath.title,
+      targetOutcome: activePath.targetOutcome,
+      completedTitles,
+      targetNodes: nextBatchNodes,
+    });
+
+    await copyTextToClipboard(prompt, () => {
+      setStage2Copied(true);
+      setTimeout(() => setStage2Copied(false), 2500);
+    });
+  }
+
+  async function handleCopySingleNodePrompt(node: LocalConceptNode) {
+    if (!activePath) return;
+    const completedTitles = activePathNodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.microTitle);
+
+    const prompt = buildStage2BatchPrompt({
+      pathTitle: activePath.title,
+      targetOutcome: activePath.targetOutcome,
+      completedTitles,
+      targetNodes: [node],
+    });
+
+    await copyTextToClipboard(prompt, () => {
+      setSingleNodeCopied(true);
+      setTimeout(() => setSingleNodeCopied(false), 2500);
+    });
+  }
+
+  async function handlePasteStage2Batch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activePath) return;
+    setStage2Message(null);
+
+    const validKeys = new Set(activePathNodes.map((n) => n.nodeKey));
+    const parsed = parseStage2Episodes(stage2RawInput, validKeys);
+    if (!parsed.ok) {
+      setStage2Message({ type: "error", text: parsed.error });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nodeByKey = new Map(activePathNodes.map((n) => [n.nodeKey, n]));
+    const episodesToSave: LocalEpisode[] = [];
+    const nodesToUpdate: LocalConceptNode[] = [];
+    let totalWords = 0;
+
+    for (const item of parsed.episodes) {
+      const targetNode = nodeByKey.get(item.nodeKey);
+      if (!targetNode) continue;
+
+      totalWords += item.wordCount;
+      episodesToSave.push({
+        nodeId: targetNode.id,
+        userId: user.id,
+        pathId: activePath.id,
+        gkNotes: item.gkNotes,
+        bodyMarkdown: item.bodyMarkdown,
+        twistType: item.twistType,
+        twistCallout: item.twistCallout,
+        closingCheck: item.closingCheck,
+        wordCount: item.wordCount,
+        updatedAt: now,
+      });
+
+      nodesToUpdate.push({
+        ...targetNode,
+        hasContent: true,
+        updatedAt: now,
+      });
+    }
+
+    const updatedPath: LocalPath = { ...activePath, updatedAt: now };
+
+    await db.transaction(
+      "rw",
+      db.episodes,
+      db.conceptNodes,
+      db.paths,
+      async () => {
+        await db.episodes.bulkPut(episodesToSave);
+        await db.conceptNodes.bulkPut(nodesToUpdate);
+        await db.paths.put(updatedPath);
+      }
+    );
+
+    await enqueueSyncMutations(
+      buildEpisodeBatchOutbox(updatedPath, nodesToUpdate, episodesToSave)
+    );
+
+    setStage2RawInput("");
+    setStage2Message({
+      type: "success",
+      text: `Hydrated ${episodesToSave.length} module(s) (${totalWords.toLocaleString()} words total)!`,
+    });
+    setTimeout(() => {
+      setPasteDrawerOpen(false);
+      setStage2Message(null);
+    }, 1200);
+  }
+
+  async function handleMarkKnownOrSkip(node: LocalConceptNode) {
+    if (!activePath) return;
+    const now = new Date().toISOString();
+    const skippedNode: LocalConceptNode = {
+      ...node,
+      status: "skipped",
+      updatedAt: now,
+    };
+    await db.conceptNodes.put(skippedNode);
+    const unlockedChildren = await recomputePathUnlocks(activePath.id);
+    const updatedPath: LocalPath = { ...activePath, updatedAt: now };
+    await db.paths.put(updatedPath);
+
+    await enqueueSyncMutations([
+      {
+        entityType: "path",
+        entityId: updatedPath.id,
+        action: "upsert",
+        payload: updatedPath,
+        updatedAt: now,
+      },
+      {
+        entityType: "node",
+        entityId: skippedNode.id,
+        action: "upsert",
+        payload: skippedNode,
+        updatedAt: now,
+      },
+      ...unlockedChildren.map((child) => ({
+        entityType: "node" as const,
+        entityId: child.id,
+        action: "upsert" as const,
+        payload: child,
+        updatedAt: child.updatedAt,
+      })),
+    ]);
+  }
+
+  async function handleClearAndRepaste(node: LocalConceptNode) {
+    if (!activePath) return;
+    const now = new Date().toISOString();
+    const resetNode: LocalConceptNode = {
+      ...node,
+      hasContent: false,
+      lastParagraphIndex: 0,
+      status: "unlocked",
+      updatedAt: now,
+    };
+
+    await db.transaction("rw", db.episodes, db.conceptNodes, async () => {
+      await db.episodes.delete(node.id);
+      await db.conceptNodes.put(resetNode);
+    });
+    const unlockedChildren = await recomputePathUnlocks(activePath.id);
+
+    await enqueueSyncMutations([
+      {
+        entityType: "episode",
+        entityId: node.id,
+        action: "delete",
+        updatedAt: now,
+      },
+      {
+        entityType: "node",
+        entityId: resetNode.id,
+        action: "upsert",
+        resetStatus: true,
+        payload: resetNode,
+        updatedAt: now,
+      },
+      ...unlockedChildren.map((child) => ({
+        entityType: "node" as const,
+        entityId: child.id,
+        action: "upsert" as const,
+        payload: child,
+        updatedAt: child.updatedAt,
+      })),
+    ]);
+  }
+
+  async function handleDeletePath(pathId: string) {
+    const now = new Date().toISOString();
+    await db.transaction(
+      "rw",
+      db.paths,
+      db.conceptNodes,
+      db.episodes,
+      async () => {
+        await db.episodes.where("pathId").equals(pathId).delete();
+        await db.conceptNodes.where("pathId").equals(pathId).delete();
+        await db.paths.delete(pathId);
+      }
+    );
+
+    await enqueueSyncMutations([
+      {
+        entityType: "path",
+        entityId: pathId,
+        action: "delete",
+        updatedAt: now,
+      },
+    ]);
+
+    if (activePathId === pathId) {
+      setActivePathId(null);
+      setSelectedNodeId(null);
+    }
+  }
+
+  if (!activePath) {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h1
+              className="text-2xl font-extrabold tracking-tight"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              Plan Studio
+            </h1>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              Architect concept-accurate prerequisite DAGs and paste 3-module
+              industry-expert deep dives from ChatGPT or Gemini Web.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setStage1Error(null);
+              setAddModalOpen(true);
+            }}
+            className="px-4 py-2.5 rounded-xl font-bold text-sm text-white flex items-center gap-2 shrink-0 cursor-pointer"
+            style={{
+              backgroundColor: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <Plus className="w-4 h-4" />
+            Add New Path
+          </button>
+        </div>
+
+        {paths.length === 0 ? (
+          <div
+            className="rounded-2xl border p-8 text-center space-y-4"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <Sparkles
+              className="w-8 h-8 mx-auto"
+              style={{ color: "var(--accent-curiosity)" }}
+            />
+            <div className="max-w-md mx-auto space-y-1.5">
+              <h2
+                className="text-lg font-extrabold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                Create Your First Technical Roadmap
+              </h2>
+              <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+                Generate a structured prerequisite DAG with clear, neutral
+                concepts and sharp logical questions.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAddModalOpen(true)}
+              className="px-5 py-2.5 rounded-xl font-bold text-sm text-white inline-flex items-center gap-2 cursor-pointer"
+              style={{
+                backgroundColor: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Plus className="w-4 h-4" />
+              Start Stage 1 Blueprint
+            </button>
+          </div>
+        ) : (
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            {paths.map((p) => {
+              const pNodes = allUserNodes.filter((n) => n.pathId === p.id);
+              const doneCount = pNodes.filter(
+                (n) => n.status === "completed" || n.status === "skipped"
+              ).length;
+              const readyCount = pNodes.filter(
+                (n) =>
+                  (n.status === "unlocked" || n.status === "in_progress") &&
+                  n.hasContent
+              ).length;
+              const needsTextCount = pNodes.filter(
+                (n) =>
+                  (n.status === "unlocked" || n.status === "in_progress") &&
+                  !n.hasContent
+              ).length;
+
+              return (
+                <div
+                  key={p.id}
+                  onClick={() => {
+                    setActivePathId(p.id);
+                    setSelectedNodeId(pNodes.at(0)?.id ?? null);
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      setActivePathId(p.id);
+                      setSelectedNodeId(pNodes.at(0)?.id ?? null);
+                    }
+                  }}
+                  className="rounded-2xl border p-5 text-left cursor-pointer transition-all hover:shadow-xs flex flex-col justify-between gap-4"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-1.5">
+                      <h3
+                        className="text-base font-extrabold leading-snug"
+                        style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                      >
+                        {p.title}
+                      </h3>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${p.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeletePath(p.id);
+                        }}
+                        className="p-1.5 rounded-lg opacity-60 hover:opacity-100 cursor-pointer"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <p
+                      className="text-xs line-clamp-2"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {p.targetOutcome}
+                    </p>
+                  </div>
+
+                  <div
+                    className="flex flex-wrap items-center gap-2 text-xs font-bold"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    <span
+                      className="px-2.5 py-1 rounded-lg border"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--accent-mastery)",
+                      }}
+                    >
+                      {doneCount}/{pNodes.length} Done
+                    </span>
+                    <span
+                      className="px-2.5 py-1 rounded-lg border"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--accent-curiosity)",
+                      }}
+                    >
+                      {readyCount} Ready
+                    </span>
+                    {needsTextCount > 0 && (
+                      <span
+                        className="px-2.5 py-1 rounded-lg border"
+                        style={{
+                          backgroundColor: "var(--bg-canvas)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        {needsTextCount} Unlocked Need Text
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {addModalOpen && (
+          <div
+            onClick={() => setAddModalOpen(false)}
+            role="presentation"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4 cursor-pointer"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Add New Learning Path"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl rounded-t-3xl sm:rounded-3xl border p-6 shadow-xl max-h-[90dvh] overflow-y-auto cursor-default space-y-4"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <h2
+                  className="text-lg font-extrabold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  New Technical Path (Stage 1 DAG Blueprint)
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(false)}
+                  className="p-2 rounded-full border cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={handleCreatePathFromBlueprint}
+                className="space-y-4"
+              >
+                <div>
+                  <label
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    1. What Technical Outcome Do You Want to Master?
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={targetOutcome}
+                    onChange={(e) => setTargetOutcome(e.target.value)}
+                    placeholder="e.g. ClickHouse Internals, Raft Consensus, or OpenVINO Quantization"
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    Baseline Concepts You Already Know{" "}
+                    <span className="font-normal lowercase">(optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={baselineGkInput}
+                    onChange={(e) => setBaselineGkInput(e.target.value)}
+                    placeholder="e.g. SQL indexes, TCP sockets, Python"
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCopyStage1Prompt}
+                  className="w-full py-2.5 px-4 rounded-xl border font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--accent-curiosity)",
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {stage1Copied ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      Copied! Paste into ChatGPT / Gemini Web
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4" />
+                      2. Copy Stage 1 Blueprint Prompt
+                    </>
+                  )}
+                </button>
+
+                <div>
+                  <label
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    3. Paste LLM Blueprint JSON Output Here
+                  </label>
+                  <textarea
+                    rows={6}
+                    required
+                    value={blueprintJsonInput}
+                    onChange={(e) => setBlueprintJsonInput(e.target.value)}
+                    placeholder='Paste the {"pathTitle": "...", "nodes": [...]} reply here...'
+                    className="w-full p-3.5 rounded-xl border text-xs font-mono outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-card)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+
+                {stage1Error && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl border text-xs font-semibold"
+                    style={{
+                      borderColor: "var(--accent-curiosity)",
+                      color: "var(--accent-curiosity)",
+                    }}
+                  >
+                    {stage1Error}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="w-full py-3 px-4 rounded-xl font-bold text-sm text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Build Prerequisite DAG &rarr;
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setActivePathId(null)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            All Paths
+          </button>
+          <h1
+            className="text-xl font-extrabold tracking-tight"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            {activePath.title}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={nextBatchNodes.length === 0}
+            onClick={handleCopyNextBatchPrompt}
+            className="px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--accent-curiosity)",
+              color: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {stage2Copied ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                Prompt Copied!
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                Copy Next {nextBatchNodes.length || 3} Nodes Prompt
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setStage2Message(null);
+              setPasteDrawerOpen(true);
+            }}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+            style={{
+              backgroundColor: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            Paste Modules
+          </button>
+        </div>
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-[1fr_340px]">
+        <DagGraphCanvas
+          nodes={activePathNodes}
+          selectedNodeId={selectedNode?.id ?? null}
+          onSelectNode={(id) => setSelectedNodeId(id)}
+        />
+
+        {selectedNode && (
+          <aside
+            className="rounded-2xl border p-5 flex flex-col justify-between gap-4"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {selectedNode.nodeKey}
+                </span>
+                <span
+                  style={{
+                    color:
+                      selectedNode.status === "completed" ||
+                      selectedNode.status === "skipped"
+                        ? "var(--accent-mastery)"
+                        : "var(--accent-curiosity)",
+                  }}
+                >
+                  {selectedNode.status.replace("_", " ")}
+                  {selectedEpisode
+                    ? ` · ${selectedEpisode.wordCount}w`
+                    : " · No Text Yet"}
+                </span>
+              </div>
+
+              <h2
+                className="text-base font-extrabold leading-snug"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                {selectedNode.microTitle}
+              </h2>
+
+              <p
+                className="text-xs leading-relaxed"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {selectedNode.coreConcept}
+              </p>
+
+              <div
+                className="p-3 rounded-xl border text-xs"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div
+                  className="font-bold uppercase tracking-wider mb-1 text-[10px]"
+                  style={{ color: "var(--accent-curiosity)" }}
+                >
+                  Logical Curiosity Question
+                </div>
+                <div className="font-semibold">
+                  {selectedNode.intrigueQuestion}
+                </div>
+              </div>
+
+              <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                <strong>Prerequisites:</strong>{" "}
+                {selectedNode.prerequisites.length > 0
+                  ? selectedNode.prerequisites.join(", ")
+                  : "None (Root Node)"}
+              </div>
+            </div>
+
+            <div
+              className="space-y-2 pt-3 border-t"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <button
+                type="button"
+                onClick={() => handleCopySingleNodePrompt(selectedNode)}
+                className="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {singleNodeCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Copied Node Prompt
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Prompt for {selectedNode.nodeKey} Only
+                  </>
+                )}
+              </button>
+
+              {selectedNode.status !== "completed" &&
+                selectedNode.status !== "skipped" && (
+                  <button
+                    type="button"
+                    onClick={() => handleMarkKnownOrSkip(selectedNode)}
+                    className="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--accent-mastery)",
+                      color: "var(--accent-mastery)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    <FastForward className="w-3.5 h-3.5" />
+                    Mark Known / Skip (Unlock Children)
+                  </button>
+                )}
+
+              {selectedNode.hasContent && (
+                <button
+                  type="button"
+                  onClick={() => handleClearAndRepaste(selectedNode)}
+                  className="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Clear &amp; Re-Paste Module
+                </button>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {pasteDrawerOpen && (
+        <div
+          onClick={() => setPasteDrawerOpen(false)}
+          role="presentation"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4 cursor-pointer"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Paste Stage 2 Technical Modules"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-t-3xl sm:rounded-3xl border p-6 shadow-xl max-h-[90dvh] overflow-y-auto cursor-default space-y-4"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2
+                  className="text-lg font-extrabold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  Paste Technical Deep-Dive Batch (Stage 2)
+                </h2>
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Accepts 1 to 3 `===NODE: key===` blocks (~800–1,100 words
+                  each) in one paste.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasteDrawerOpen(false)}
+                className="p-2 rounded-full border cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handlePasteStage2Batch} className="space-y-4">
+              <textarea
+                rows={10}
+                required
+                value={stage2RawInput}
+                onChange={(e) => setStage2RawInput(e.target.value)}
+                placeholder="===NODE: ep_01===&#10;---GK---&#10;---BODY---&#10;### Technical Sub-Heading&#10;Deep-dive explanation..."
+                className="w-full p-3.5 rounded-xl border text-xs font-mono outline-none"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              />
+
+              {stage2Message && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl border text-xs font-bold"
+                  style={{
+                    borderColor:
+                      stage2Message.type === "error"
+                        ? "var(--accent-curiosity)"
+                        : "var(--accent-mastery)",
+                    color:
+                      stage2Message.type === "error"
+                        ? "var(--accent-curiosity)"
+                        : "var(--accent-mastery)",
+                  }}
+                >
+                  {stage2Message.text}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="w-full py-3 px-4 rounded-xl font-bold text-sm text-white cursor-pointer"
+                style={{
+                  backgroundColor: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Parse &amp; Hydrate Modules
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/AppShell.tsx" action="update">
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { SlidersHorizontal, RefreshCw } from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import type { ReaderSettings } from "@/lib/db";
+import {
+  DEFAULT_READER_SETTINGS,
+  applyReaderSettingsToDOM,
+  clearLocalUserWorkspace,
+  computeNextNavVisibility,
+  loadOrCreateReaderSettings,
+  readCachedUser,
+  saveReaderSettings,
+  writeCachedUser,
+} from "@/lib/preferences";
+import { syncWorkspaceNow } from "@/lib/sync-client";
+import { IntroAuthScreen } from "@/components/IntroAuthScreen";
+import { BottomNavBar } from "@/components/BottomNavBar";
+import { PreferencesDrawer } from "@/components/PreferencesDrawer";
+import { PlanStudio } from "@/components/PlanStudio";
+import { HomeHub } from "@/components/HomeHub";
+import { FeedStream } from "@/components/FeedStream";
+
+export function AppShell() {
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [bootStatus, setBootStatus] = useState<"checking" | "ready">(
+    "checking"
+  );
+  const [settings, setSettings] = useState<ReaderSettings>(
+    DEFAULT_READER_SETTINGS
+  );
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [navVisible, setNavVisible] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [homeReaderImmersed, setHomeReaderImmersed] = useState(false);
+
+  const prevScrollYRef = useRef(0);
+  const directionAnchorYRef = useRef(0);
+  const lastDirectionRef = useRef<"up" | "down" | null>(null);
+
+  const triggerCloudSync = useCallback(async () => {
+    setSyncing(true);
+    try {
+      await syncWorkspaceNow();
+    } finally {
+      setSyncing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function initialize() {
+      const localPrefs = await loadOrCreateReaderSettings();
+      if (mounted) {
+        setSettings(localPrefs);
+        applyReaderSettingsToDOM(localPrefs);
+      }
+
+      const cached = readCachedUser();
+      if (cached && mounted) {
+        setUser(cached);
+        setBootStatus("ready");
+      }
+
+      try {
+        const res = await fetch("/api/auth/me", { method: "GET" });
+        if (res.status === 401) {
+          await clearLocalUserWorkspace();
+          if (mounted) {
+            setUser(null);
+            setBootStatus("ready");
+          }
+          return;
+        }
+
+        if (res.ok) {
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            user?: PublicUser;
+          };
+          if (data.authenticated && data.user && mounted) {
+            writeCachedUser(data.user);
+            setUser(data.user);
+            void triggerCloudSync();
+          }
+        }
+      } catch {
+        // Offline launch: local-first Dexie data remains instantly accessible
+      } finally {
+        if (mounted) {
+          setBootStatus("ready");
+        }
+      }
+    }
+
+    void initialize();
+    return () => {
+      mounted = false;
+    };
+  }, [triggerCloudSync]);
+
+  useEffect(() => {
+    if (!user) return;
+    function handleOnline() {
+      void triggerCloudSync();
+    }
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [user, triggerCloudSync]);
+
+  // Cumulative anchor-based direction tracking so touch lift-off never pops open BottomNavBar
+  useEffect(() => {
+    function onScroll() {
+      const currentY = Math.max(0, window.scrollY);
+      const maxScroll = Math.max(
+        0,
+        document.documentElement.scrollHeight - window.innerHeight
+      );
+      const frameDelta = currentY - prevScrollYRef.current;
+
+      if (frameDelta > 0 && lastDirectionRef.current !== "down") {
+        lastDirectionRef.current = "down";
+        directionAnchorYRef.current = prevScrollYRef.current;
+      } else if (frameDelta < 0 && lastDirectionRef.current !== "up") {
+        lastDirectionRef.current = "up";
+        directionAnchorYRef.current = prevScrollYRef.current;
+      }
+      prevScrollYRef.current = currentY;
+
+      setNavVisible((prevVisible) =>
+        computeNextNavVisibility({
+          previousScrollY: directionAnchorYRef.current,
+          currentScrollY: currentY,
+          currentlyVisible: prevVisible,
+          maxScrollY: maxScroll,
+        })
+      );
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  async function handleSelectTab(tab: ReaderSettings["lastTab"]) {
+    setNavVisible(true);
+    setHomeReaderImmersed(false);
+    prevScrollYRef.current = 0;
+    directionAnchorYRef.current = 0;
+    lastDirectionRef.current = null;
+    const updated = await saveReaderSettings({ lastTab: tab });
+    setSettings(updated);
+  }
+
+  async function handleUpdateSettings(
+    partial: Partial<Omit<ReaderSettings, "id">>
+  ) {
+    const updated = await saveReaderSettings(partial);
+    setSettings(updated);
+  }
+
+  function handleAuthenticated(authedUser: PublicUser) {
+    writeCachedUser(authedUser);
+    setUser(authedUser);
+    void triggerCloudSync();
+  }
+
+  async function handleLogout() {
+    setPrefsOpen(false);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore offline network error during logout
+    }
+    await clearLocalUserWorkspace();
+    setUser(null);
+  }
+
+  if (bootStatus === "checking" && !user) {
+    return <div className="min-h-dvh" />;
+  }
+
+  if (!user) {
+    return <IntroAuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  const isImmersiveSurface =
+    (settings.lastTab === "home" && homeReaderImmersed) ||
+    settings.lastTab === "feed";
+  const containerMaxWidth =
+    settings.lastTab === "plan" ? "max-w-5xl" : "max-w-2xl";
+
+  return (
+    <div className="min-h-dvh flex flex-col pb-24">
+      {!(settings.lastTab === "home" && homeReaderImmersed) && (
+        <header
+          className={`sticky top-0 z-30 border-b backdrop-blur-md px-5 py-3.5 flex items-center justify-between transition-transform duration-300 ${
+            settings.lastTab === "feed" && !navVisible
+              ? "-translate-y-full"
+              : "translate-y-0"
+          }`}
+          style={{
+            backgroundColor:
+              "color-mix(in srgb, var(--bg-canvas) 88%, transparent)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="flex items-center gap-2.5">
+            <span
+              className="text-lg font-extrabold tracking-tight"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              ScrollNovel
+            </span>
+            <span
+              className="text-xs px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider border"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {settings.lastTab}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void triggerCloudSync()}
+              title="Sync with Cloud"
+              className="p-2 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                color: syncing
+                  ? "var(--accent-curiosity)"
+                  : "var(--accent-mastery)",
+              }}
+            >
+              <RefreshCw
+                className={`w-4 h-4 ${syncing ? "animate-spin" : ""}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPrefsOpen(true)}
+              aria-label="Open Reader Preferences"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Reader
+            </button>
+          </div>
+        </header>
+      )}
+
+      <main
+        className={
+          isImmersiveSurface
+            ? "flex-1 w-full"
+            : `flex-1 w-full ${containerMaxWidth} mx-auto px-5 pt-6`
+        }
+      >
+        {settings.lastTab === "plan" && <PlanStudio user={user} />}
+
+        {settings.lastTab === "home" && (
+          <HomeHub
+            user={user}
+            enableClosingQA={settings.enableClosingQA}
+            onToggleClosingQA={(enabled) =>
+              void handleUpdateSettings({ enableClosingQA: enabled })
+            }
+            onOpenPlanStudio={() => void handleSelectTab("plan")}
+            onReaderOpenChange={setHomeReaderImmersed}
+          />
+        )}
+
+        {settings.lastTab === "feed" && (
+          <FeedStream
+            user={user}
+            onOpenPlanStudio={() => void handleSelectTab("plan")}
+          />
+        )}
+      </main>
+
+      <PreferencesDrawer
+        open={prefsOpen}
+        onClose={() => setPrefsOpen(false)}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        user={user}
+        onLogout={handleLogout}
+      />
+
+      <BottomNavBar
+        activeTab={settings.lastTab}
+        onSelectTab={handleSelectTab}
+        visible={navVisible}
+      />
+    </div>
+  );
+}
+</file>
+
+<file path="tests/foundation.test.ts" action="update">
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach } from "vitest";
+import { SignJWT } from "jose";
+import {
+  hashPassword,
+  verifyPassword,
+  signSessionToken,
+  verifySessionToken,
+  getJwtSecretKey,
+} from "@/lib/auth";
+import { db, recomputePathUnlocks, type LocalConceptNode } from "@/lib/db";
+
+describe("Milestone 1 — Custom JWT & Password Security (lib/auth.ts)", () => {
+  it("UC-2: hashes passwords securely and verifies matching vs non-matching inputs", async () => {
+    const hash = await hashPassword("correct-horse-battery");
+    expect(hash).not.toBe("correct-horse-battery");
+    expect(await verifyPassword("correct-horse-battery", hash)).toBe(true);
+    expect(await verifyPassword("wrong-password", hash)).toBe(false);
+  });
+
+  it("UC-2: signs and verifies a valid 30-day session token with username and optional email", async () => {
+    const token = await signSessionToken({
+      userId: "550e8400-e29b-41d4-a716-446655440000",
+      username: "jaideep",
+      email: "jaideep@example.com",
+    });
+
+    const verified = await verifySessionToken(token);
+    expect(verified).toEqual({
+      userId: "550e8400-e29b-41d4-a716-446655440000",
+      username: "jaideep",
+      email: "jaideep@example.com",
+    });
+  });
+
+  it("EC-2: returns null cleanly for malformed, tampered, or expired JWT tokens", async () => {
+    expect(await verifySessionToken("")).toBeNull();
+    expect(await verifySessionToken("not.a.valid.jwt")).toBeNull();
+
+    const validToken = await signSessionToken({
+      userId: "user-1",
+      username: "reader1",
+    });
+    const tampered = validToken.slice(0, -4) + "xxxx";
+    expect(await verifySessionToken(tampered)).toBeNull();
+
+    const expiredToken = await new SignJWT({
+      userId: "user-1",
+      username: "reader1",
+    })
+      .setProtectedHeader({ alg: "HS256" })
+      .setExpirationTime(Math.floor(Date.now() / 1000) - 60)
+      .sign(getJwtSecretKey());
+
+    expect(await verifySessionToken(expiredToken)).toBeNull();
+  });
+});
+
+describe("Milestone 1 — Dexie Local-First Store & DAG Unlocking (lib/db.ts)", () => {
+  beforeEach(async () => {
+    await db.paths.clear();
+    await db.conceptNodes.clear();
+    await db.episodes.clear();
+    await db.settings.clear();
+  });
+
+  it("UC-3: unlocks root nodes immediately and diamond child nodes only after ALL prerequisites finish", async () => {
+    const now = new Date().toISOString();
+    const nodes: LocalConceptNode[] = [
+      {
+        id: "uuid-1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "path-ml",
+        microTitle: "Vectors & Dot Products",
+        coreConcept: "Geometric intuition of dot products",
+        intrigueQuestion: "Why can two arrows multiply into a single number?",
+        prerequisites: [],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "uuid-2",
+        nodeKey: "ep_02",
+        userId: "u1",
+        pathId: "path-ml",
+        microTitle: "Softmax Probabilities",
+        coreConcept: "Turning raw scores into probabilities",
+        intrigueQuestion:
+          "How do raw numbers compete so winners take nearly all?",
+        prerequisites: [],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "uuid-3",
+        nodeKey: "ep_03",
+        userId: "u1",
+        pathId: "path-ml",
+        microTitle: "Self-Attention Mechanism",
+        coreConcept: "Scaled dot-product attention",
+        intrigueQuestion:
+          "How does a word know which earlier words matter most?",
+        prerequisites: ["ep_01", "ep_02"],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ];
+
+    await db.conceptNodes.bulkAdd(nodes);
+
+    const byUser = await db.conceptNodes.where("userId").equals("u1").toArray();
+    expect(byUser).toHaveLength(3);
+
+    const pass1 = await recomputePathUnlocks("path-ml");
+    expect(pass1.map((n) => n.nodeKey).sort()).toEqual(["ep_01", "ep_02"]);
+    expect((await db.conceptNodes.get("uuid-3"))?.status).toBe("locked");
+
+    await db.conceptNodes.update("uuid-1", { status: "completed" });
+    const pass2 = await recomputePathUnlocks("path-ml");
+    expect(pass2).toHaveLength(0);
+    expect((await db.conceptNodes.get("uuid-3"))?.status).toBe("locked");
+
+    await db.conceptNodes.update("uuid-2", { status: "skipped" });
+    const pass3 = await recomputePathUnlocks("path-ml");
+    expect(pass3.map((n) => n.nodeKey)).toEqual(["ep_03"]);
+    expect((await db.conceptNodes.get("uuid-3"))?.status).toBe("unlocked");
+  });
+
+  it("EC-1: allows identical nodeKey ('ep_01') across two different Paths without collision", async () => {
+    const now = new Date().toISOString();
+    await db.conceptNodes.bulkAdd([
+      {
+        id: "pathA-n1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "path-A",
+        microTitle: "Path A Intro",
+        coreConcept: "Intro A",
+        intrigueQuestion: "Hook A?",
+        prerequisites: [],
+        status: "completed",
+        hasContent: true,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "pathB-n1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "path-B",
+        microTitle: "Path B Intro",
+        coreConcept: "Intro B",
+        intrigueQuestion: "Hook B?",
+        prerequisites: [],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ]);
+
+    const allNodes = await db.conceptNodes.toArray();
+    expect(allNodes).toHaveLength(2);
+
+    const unlockedB = await recomputePathUnlocks("path-B");
+    expect(unlockedB).toHaveLength(1);
+    expect(unlockedB.at(0)?.id).toBe("pathB-n1");
+  });
+});
+</file>
+
+<file path="tests/auth-and-shell.test.ts" action="update">
+import "fake-indexeddb/auto";
+import { describe, it, expect } from "vitest";
+import { NextRequest } from "next/server";
+import type { AuthUserRecord, UserStore } from "@/lib/auth-service";
+import { SESSION_COOKIE_NAME } from "@/lib/auth";
+import { handleSignup } from "@/app/api/auth/signup/route";
+import { handleLogin } from "@/app/api/auth/login/route";
+import { handleLogout } from "@/app/api/auth/logout/route";
+import { handleMe } from "@/app/api/auth/me/route";
+import { computeNextNavVisibility } from "@/lib/preferences";
+
+function createMemoryUserStore(): UserStore {
+  const users: AuthUserRecord[] = [];
+  let seq = 1;
+
+  return {
+    async findByUsername(username) {
+      return users.find((u) => u.username === username) ?? null;
+    },
+    async findByEmail(email) {
+      return users.find((u) => u.email === email) ?? null;
+    },
+    async findByIdentifier(identifier) {
+      return (
+        users.find(
+          (u) => u.username === identifier || u.email === identifier
+        ) ?? null
+      );
+    },
+    async findById(id) {
+      return users.find((u) => u.id === id) ?? null;
+    },
+    async createUser(data) {
+      const created: AuthUserRecord = {
+        id: `00000000-0000-4000-8000-00000000000${seq++}`,
+        username: data.username,
+        email: data.email,
+        passwordHash: data.passwordHash,
+      };
+      users.push(created);
+      return created;
+    },
+  };
+}
+
+function extractSessionCookieValue(setCookieHeader: string | null): string {
+  if (!setCookieHeader) return "";
+  const match = setCookieHeader.match(
+    new RegExp(`${SESSION_COOKIE_NAME}=([^;]+)`)
+  );
+  if (!match) return "";
+  const [, capturedValue] = match;
+  return capturedValue ?? "";
+}
+
+describe("Milestone 2 — Auth API Routes & Validation (Plan 02 TEST-1)", () => {
+  it("UC-1 & EC-1: normalizes username/email to lowercase, sets httpOnly cookie, and rejects duplicates with 409", async () => {
+    const store = createMemoryUserStore();
+
+    const signupReq = new NextRequest("http://localhost:3000/api/auth/signup", {
+      method: "POST",
+      body: JSON.stringify({
+        username: "  Jaideep_Dev  ",
+        email: "  Jaideep@Example.COM ",
+        password: "super-secret-password",
+      }),
+    });
+
+    const signupRes = await handleSignup(signupReq, store);
+    expect(signupRes.status).toBe(201);
+    const body = (await signupRes.json()) as {
+      user: { username: string; email: string };
+    };
+    expect(body.user.username).toBe("jaideep_dev");
+    expect(body.user.email).toBe("jaideep@example.com");
+
+    const cookieHeader = signupRes.headers.get("set-cookie");
+    expect(cookieHeader).toContain(`${SESSION_COOKIE_NAME}=`);
+    expect(cookieHeader?.toLowerCase()).toContain("httponly");
+
+    const dupUserReq = new NextRequest("http://localhost:3000/api/auth/signup", {
+      method: "POST",
+      body: JSON.stringify({
+        username: "JAIDEEP_DEV",
+        password: "another-password-123",
+      }),
+    });
+    const dupUserRes = await handleSignup(dupUserReq, store);
+    expect(dupUserRes.status).toBe(409);
+
+    const dupEmailReq = new NextRequest(
+      "http://localhost:3000/api/auth/signup",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          username: "second_user",
+          email: "jaideep@example.com",
+          password: "another-password-123",
+        }),
+      }
+    );
+    const dupEmailRes = await handleSignup(dupEmailReq, store);
+    expect(dupEmailRes.status).toBe(409);
+  });
+
+  it("UC-1, UC-2 & EC-2: allows login via username OR email, rejects bad password, verifies /me, and clears cookie on logout", async () => {
+    const store = createMemoryUserStore();
+
+    await handleSignup(
+      new NextRequest("http://localhost:3000/api/auth/signup", {
+        method: "POST",
+        body: JSON.stringify({
+          username: "novel_reader",
+          email: "reader@scroll.app",
+          password: "valid-password-99",
+        }),
+      }),
+      store
+    );
+
+    const loginByUser = await handleLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          identifier: "NOVEL_READER",
+          password: "valid-password-99",
+        }),
+      }),
+      store
+    );
+    expect(loginByUser.status).toBe(200);
+
+    const loginByEmail = await handleLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          identifier: "Reader@Scroll.App",
+          password: "valid-password-99",
+        }),
+      }),
+      store
+    );
+    expect(loginByEmail.status).toBe(200);
+    const token = extractSessionCookieValue(
+      loginByEmail.headers.get("set-cookie")
+    );
+    expect(token.length).toBeGreaterThan(20);
+
+    const badLogin = await handleLogin(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          identifier: "novel_reader",
+          password: "wrong-password-00",
+        }),
+      }),
+      store
+    );
+    expect(badLogin.status).toBe(401);
+
+    const meOk = await handleMe(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` },
+      }),
+      store
+    );
+    expect(meOk.status).toBe(200);
+    const meData = (await meOk.json()) as {
+      authenticated: boolean;
+      user: { username: string };
+    };
+    expect(meData.authenticated).toBe(true);
+    expect(meData.user.username).toBe("novel_reader");
+
+    const meInvalid = await handleMe(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=corrupted.jwt.token` },
+      }),
+      store
+    );
+    expect(meInvalid.status).toBe(401);
+
+    const logoutRes = await handleLogout();
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers.get("set-cookie")).toContain("Max-Age=0");
+  });
+});
+
+describe("Milestone 2 — Bottom Navigation Scroll Auto-Hide Hysteresis (UC-3)", () => {
+  it("hides on downward scroll, ignores small <36px finger-lift settle, and reveals on deliberate >=36px upward scroll", () => {
+    expect(
+      computeNextNavVisibility({
+        previousScrollY: 0,
+        currentScrollY: 18,
+        currentlyVisible: false,
+      })
+    ).toBe(true);
+
+    // Scrolling down hides bar
+    expect(
+      computeNextNavVisibility({
+        previousScrollY: 100,
+        currentScrollY: 130,
+        currentlyVisible: true,
+      })
+    ).toBe(false);
+
+    // Small 12px upward settle on finger lift stays hidden (no accidental pop-up!)
+    expect(
+      computeNextNavVisibility({
+        previousScrollY: 130,
+        currentScrollY: 118,
+        currentlyVisible: false,
+      })
+    ).toBe(false);
+
+    // Deliberate 42px upward scroll reveals bar cleanly
+    expect(
+      computeNextNavVisibility({
+        previousScrollY: 130,
+        currentScrollY: 88,
+        currentlyVisible: false,
+      })
+    ).toBe(true);
+  });
+});
+</file>
+
+<file path="tests/plan-studio.test.ts" action="update">
+import "fake-indexeddb/auto";
+import { describe, it, expect } from "vitest";
+import {
+  buildStage1BlueprintPrompt,
+  buildStage2BatchPrompt,
+  parseStage1Blueprint,
+  parseStage2Episodes,
+  pickNextNodesForBatchPrompt,
+} from "@/lib/llm-pipeline";
+import type { LocalConceptNode } from "@/lib/db";
+
+const FENCE = "`".repeat(3);
+
+describe("Milestone 3 — Stage 1 Industry-Expert Blueprint Prompt & Kahn Cycle Validator", () => {
+  it("UC-1 & EC-1: enforces Principal Engineer neutral concept rules and extracts JSON wrapped in LLM fences", () => {
+    const prompt = buildStage1BlueprintPrompt({
+      targetOutcome: "Master Raft Consensus",
+      baselineGk: ["TCP", "JSON"],
+    });
+    expect(prompt).toContain("Principal Engineer");
+    expect(prompt).toContain("Do NOT use fictional, dramatic, or story-style titles");
+    expect(prompt).toContain("Master Raft Consensus");
+    expect(prompt).toContain("TCP, JSON");
+
+    const wrappedReply = [
+      "Here is your prerequisite DAG blueprint:",
+      `${FENCE}json`,
+      JSON.stringify({
+        pathTitle: "Distributed Consensus with Raft",
+        nodes: [
+          {
+            nodeKey: "ep_01",
+            microTitle: "Quorum Intersection & Split-Brain Prevention",
+            coreConcept: "Why majority quorums guarantee overlap across partitions",
+            intrigueQuestion:
+              "Why can two network partitions never simultaneously elect two valid leaders under a strict majority rule?",
+            prerequisites: [],
+          },
+          {
+            nodeKey: "ep_02",
+            microTitle: "Randomized Election Timeouts",
+            coreConcept: "Breaking split-vote liveness deadlocks without synchronized clocks",
+            intrigueQuestion:
+              "How do randomized election timers prevent repeated split votes when multiple followers time out simultaneously?",
+            prerequisites: ["ep_01"],
+          },
+        ],
+      }),
+      FENCE,
+      "Ready for Stage 2 when you are!",
+    ].join("\n");
+
+    const res = parseStage1Blueprint(wrappedReply);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.pathTitle).toBe("Distributed Consensus with Raft");
+      expect(res.data.nodes).toHaveLength(2);
+      const secondNode = res.data.nodes.at(1);
+      expect(secondNode?.prerequisites).toEqual(["ep_01"]);
+    }
+  });
+
+  it("EC-1: rejects circular prerequisite loops (A -> B -> C -> A) and unknown nodeKeys", () => {
+    const cyclic = JSON.stringify({
+      pathTitle: "Cyclic Broken Graph",
+      nodes: [
+        {
+          nodeKey: "a",
+          microTitle: "Node A",
+          coreConcept: "Concept A",
+          intrigueQuestion: "Q A?",
+          prerequisites: ["c"],
+        },
+        {
+          nodeKey: "b",
+          microTitle: "Node B",
+          coreConcept: "Concept B",
+          intrigueQuestion: "Q B?",
+          prerequisites: ["a"],
+        },
+        {
+          nodeKey: "c",
+          microTitle: "Node C",
+          coreConcept: "Concept C",
+          intrigueQuestion: "Q C?",
+          prerequisites: ["b"],
+        },
+      ],
+    });
+
+    const cycleRes = parseStage1Blueprint(cyclic);
+    expect(cycleRes.ok).toBe(false);
+    if (!cycleRes.ok) {
+      expect(cycleRes.error.toLowerCase()).toContain("circular");
+    }
+
+    const missingRef = JSON.stringify({
+      pathTitle: "Missing Ref",
+      nodes: [
+        {
+          nodeKey: "ep_01",
+          microTitle: "Node 1",
+          coreConcept: "C1",
+          intrigueQuestion: "Q1?",
+          prerequisites: ["ghost_node"],
+        },
+      ],
+    });
+    const missingRes = parseStage1Blueprint(missingRef);
+    expect(missingRes.ok).toBe(false);
+    if (!missingRes.ok) {
+      expect(missingRes.error).toContain("ghost_node");
+    }
+  });
+});
+
+describe("Milestone 3 — Stage 2 Industry-Expert Prompt & Delimiter Parser", () => {
+  it("UC-3: picks up to 3 unlocked content-empty nodes and generates neutral industry-expert Stage 2 prompt", () => {
+    const now = new Date().toISOString();
+    const nodes: LocalConceptNode[] = [
+      {
+        id: "1",
+        nodeKey: "root_leaf",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Log Compaction & Snapshotting",
+        coreConcept: "Bounding disk growth",
+        intrigueQuestion: "How do you truncate logs safely?",
+        prerequisites: [],
+        status: "unlocked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "2",
+        nodeKey: "root_hub",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Leader Election & Term Numbers",
+        coreConcept: "Logical clocks via monotonic terms",
+        intrigueQuestion: "How do nodes detect stale leaders?",
+        prerequisites: [],
+        status: "unlocked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "3",
+        nodeKey: "child_1",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Log Replication Safety",
+        coreConcept: "Log matching invariant",
+        intrigueQuestion: "Q?",
+        prerequisites: ["root_hub"],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "4",
+        nodeKey: "child_2",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Linearizable Reads",
+        coreConcept: "ReadIndex protocol",
+        intrigueQuestion: "Q?",
+        prerequisites: ["child_1"],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ];
+
+    const picked = pickNextNodesForBatchPrompt(nodes, 3);
+    expect(picked.map((n) => n.nodeKey)).toEqual(["root_hub", "root_leaf"]);
+
+    const stage2Prompt = buildStage2BatchPrompt({
+      pathTitle: "Distributed Consensus",
+      targetOutcome: "Production Raft Systems",
+      completedTitles: [],
+      targetNodes: picked,
+    });
+    expect(stage2Prompt).toContain("Principal Engineer");
+    expect(stage2Prompt).toContain("Do NOT write fictional stories");
+    expect(stage2Prompt).toContain("800 to 1,100 words");
+    expect(stage2Prompt).toContain("### Clear Technical Sub-Heading");
+    expect(stage2Prompt).toContain("===NODE:");
+  });
+
+  it("UC-4 & EC-2: parses multi-module delimiter output with quotes, ### headings, empty GK, production_pitfall, and Check", () => {
+    const rawBatch = [
+      "===NODE: ep_01===",
+      "---GK---",
+      "",
+      "---BODY---",
+      "### Why Split-Brain Corrupts Replicated State",
+      'When a network partition isolates two halves of a cluster, accepting writes on both sides violates "linearizability" because neither side observes the other\'s state transitions.',
+      "",
+      "### Majority Quorum Intersection Guarantee",
+      "Requiring a strict **majority quorum** of `(N / 2) + 1` nodes guarantees that any two write quorums share at least one overlapping server holding the latest term.",
+      "---TWIST---",
+      "TYPE: production_pitfall",
+      "TEXT: Adding a 4th server to a 3-server Raft cluster lowers availability—both 3-node and 4-node clusters tolerate only 1 failed node, yet 4 nodes increase failure surface by 33%.",
+      "---CHECK---",
+      "QUESTION: How many simultaneous node failures can a 4-node Raft cluster tolerate while maintaining a majority quorum?",
+      "OPTION_A: 0 failures",
+      "OPTION_B: 1 failure",
+      "OPTION_C: 2 failures",
+      "OPTION_D: 3 failures",
+      "ANSWER: B",
+      "===END_NODE===",
+      "",
+      "===NODE: ep_02===",
+      "---GK---",
+      "- Quorum: The minimum majority of nodes required to agree on a state transition.",
+      "---BODY---",
+      "### Breaking Split-Vote Symmetry Without Clocks",
+      "If followers use identical fixed timeouts, simultaneous leader failure triggers repeated split votes—solved cleanly by sampling a **randomized election timeout between 150ms and 300ms**.",
+      "---TWIST---",
+      "TYPE: counterintuitive_tradeoff",
+      "TEXT: Setting election timeouts too close to network RTT causes healthy clusters to waste throughput on spurious leader elections during minor GC pauses.",
+      "---CHECK---",
+      "QUESTION: What prevents repeated split votes during Raft leader elections?",
+      "OPTION_A: Larger disk buffers",
+      "OPTION_B: Randomized election timeouts",
+      "ANSWER: B",
+      "===END_NODE===",
+    ].join("\n");
+
+    const res = parseStage2Episodes(rawBatch, new Set(["ep_01", "ep_02"]));
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.episodes).toHaveLength(2);
+
+      const firstEp = res.episodes.at(0)!;
+      expect(firstEp.nodeKey).toBe("ep_01");
+      expect(firstEp.gkNotes).toEqual([]);
+      expect(firstEp.bodyMarkdown).toContain(
+        "### Why Split-Brain Corrupts Replicated State"
+      );
+      expect(firstEp.bodyMarkdown).toContain('"linearizability"');
+      expect(firstEp.twistType).toBe("production_pitfall");
+      expect(firstEp.closingCheck?.correctIndex).toBe(1);
+
+      const secondEp = res.episodes.at(1)!;
+      expect(secondEp.gkNotes).toHaveLength(1);
+      expect(secondEp.gkNotes.at(0)).toContain("Quorum:");
+    }
+  });
+});
+</file>
+
+<command cwd="." reason="Run full Vitest suite, TypeScript check, and ESLint verification">
+npm test && npx tsc --noEmit && npm run lint
+</command>
+
+<patch_complete />

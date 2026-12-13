@@ -1,0 +1,2900 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Mark verified Plans 03, 04, and 05 complete ([x]), clean up React 19 hook dependencies in TranceReader/HomeHub/AppShell for strict ESLint compliance, and implement Milestone 6 (Plan 06 Continuous Feed Stream): add multi-path round-robin DAG-safe shuffler and Skip Hook selector (lib/feed-engine.ts), build full-screen FeedStream with horizontal swipe + 1-tap Skip Hook, default Q&A-OFF continuous chapter chaining, floating Q&A toggle pill, and All Caught Up refuel card (components/FeedStream.tsx), wire into AppShell, and add Vitest suite (tests/feed-stream.test.ts).
+</summary>
+
+<file path="plans/03-plan-tab-dag-llm-studio.md" action="update">
+# Plan 03: Plan Tab — 2-Stage Web-LLM Prompt Studio, Parsers & Interactive DAG
+
+## Goal
+**Execution Order: Milestone 3 of 6 (Depends On: Plan 02).**
+Implement the `Plan` tab where users create Learning Paths, copy/paste Stage 1 JSON DAG Blueprints and Stage 2 3-Chapter Light-Novel Batches (~3,000 words) from ChatGPT/Gemini Web, and inspect/manage their prerequisite graph via a lazy-loaded React Flow + Dagre canvas.
+
+## Use Cases
+- [x] UC-1: `+ Add New Path` modal captures `Target Outcome` + optional `Baseline GK`, generates the **Stage 1 Blueprint Master Prompt** (1-click copy), validates pasted JSON, computes initial root unlocks, and creates the Path + DAG nodes.
+- [x] UC-2: Clicking a Path in `Plan` lazy-loads **React Flow + Dagre** (`ssr: false`), rendering a clean top-to-bottom prerequisite DAG color-coded by `Completed` (sage/emerald), `Unlocked Ready` (terracotta/amber solid), `Unlocked Needs Text` (dashed outline), and `Locked` (muted).
+- [x] UC-3: `Copy Next 3 Nodes Prompt` compiles up to 3 unlocked `hasContent = false` nodes into one **Stage 2 Light-Novel Batch Prompt** enforcing 800–1,100 words/node, organic `<=200w` beats with `### Sub-Topic Headings`, optional `gkNotes` (empty if none), `---TWIST---`, and `---CHECK---`.
+- [x] UC-4: Pasting the LLM's multi-node delimiter response (`===NODE: key===`) parses 1 to 3 chapters atomically, updates `hasContent = true`, computes word counts, and unlocks nodes for reading; tapping any node in the DAG allows `Mark Known / Skip` or `Clear & Re-Paste`.
+
+## Edge Cases
+- [x] EC-1: LLM wraps Stage 1 JSON inside markdown code fences or trailing prose -> parser extracts the outer `{ ... }` JSON block cleanly; circular prerequisites (`A -> B -> A`) are caught by Kahn's cycle-detection algorithm and rejected with a clear message.
+- [x] EC-2: Stage 2 prose contains unescaped double quotes (`"Wait," she said`), markdown bolding, `###` headings, or empty `---GK---` blocks -> delimiter parser handles all without crashing, leaving `gkNotes = []` when blank.
+- [x] EC-3: Graph library (`@xyflow/react` + `@dagrejs/dagre`) is dynamically imported strictly inside `Plan` so `Home` and `Feed` initial bundles include `0 KB` of graph code.
+
+## Verification Tests (Required Before Checking Off)
+- [x] TEST-1: `npm test` passes comprehensive parser & graph tests: Stage 1 JSON extraction, DAG cycle rejection, root auto-unlocking, and Stage 2 3-chapter delimiter parsing with dialogue quotes, `###` headings, and empty/non-empty `gkNotes`.
+- [x] TEST-2: `npx tsc --noEmit` and `npm run build` succeed cleanly.
+- [x] TEST-3: Live check: create a Path in `Plan`, paste a multi-node DAG blueprint, inspect the rendered React Flow graph, and paste a 3-chapter delimiter batch to turn nodes `Ready`.
+
+## Status
+- Verified Live: [x]
+</file>
+
+<file path="plans/04-local-first-sync-engine.md" action="update">
+# Plan 04: Local-First Cloud Sync Engine (Dexie IndexedDB <-> Prisma Postgres)
+
+## Goal
+**Execution Order: Milestone 4 of 6 (Depends On: Plan 03).**
+Connect the client-side `Dexie.js` store to Prisma/PostgreSQL API routes so Paths and 3,000-word chapters pasted on a desktop browser appear automatically on the user's phone while keeping all mobile reads/taps under `<5ms` even offline.
+
+## Use Cases
+- [x] UC-1: On login or app boot, the sync engine pulls Paths, ConceptNodes, and Episodes updated since the last sync timestamp from `/api/sync` into `Dexie.js` in a single batched round trip.
+- [x] UC-2: Creating Paths, pasting Blueprints/Episodes, toggling `Pause`, or completing/skipping nodes writes immediately to `Dexie.js` (`<5ms` UI update) and queues an asynchronous push to Prisma PostgreSQL.
+- [x] UC-3: Scrolling inside a chapter updates `lastParagraphIndex` in `Dexie.js` every 500ms locally and flushes to Prisma only every 12 seconds or on `document.visibilitychange` / page hide (cutting DB write load by ~95%).
+
+## Edge Cases
+- [x] EC-1: User reads and completes a chapter on mobile while temporarily offline (airplane mode / elevator) -> mutations persist in `Dexie` outbox and flush automatically when `online` fires.
+- [x] EC-2: Laptop and phone update the same node -> `updatedAt` timestamp comparison + monotonic status progression (`completed` is never downgraded back to `in_progress` unless explicitly `Clear & Re-Paste`d) prevents lost progress.
+- [x] EC-3: Switching accounts on the same browser clears the previous user's `Dexie.js` tables on logout so private learning paths never leak across accounts.
+
+## Verification Tests (Required Before Checking Off)
+- [x] TEST-1: `npm test` passes sync merge/conflict-resolution unit tests, debounce batching tests, and strict user-scoping API authorization checks (`userId` isolation).
+- [x] TEST-2: `npx tsc --noEmit` and `npm run build` succeed cleanly.
+- [x] TEST-3: Live check: create/paste a Path in Desktop window, log into a fresh Incognito window (simulating phone), and verify full DAG + Episode hydration and cross-session scroll-position resume.
+
+## Status
+- Verified Live: [x]
+</file>
+
+<file path="plans/05-home-and-trance-reader.md" action="update">
+# Plan 05: Home Tab (Active/Paused Paths) & Unbroken Light-Novel Trance Reader
+
+## Goal
+**Execution Order: Milestone 5 of 6 (Depends On: Plan 04).**
+Build the `Home` hub (Active vs. Paused Paths, fuel badges, `Resume Last Read` shortcut) and the core **Light-Novel Trance Reader** featuring the Pre-Read Intrigue Hook, optional `gkNotes`, bold `###` sub-headings, Twist callout, `☰` Checklist Drawer, and Dual Completion Engine.
+
+## Use Cases
+- [x] UC-1: `Home` displays the `Resume Last Read` pill at the top, followed by **Active Paths** (`isPaused = false`) with progress bars and `Ready` chapter counts, and **Paused Paths** sunk to the bottom (`isPaused = true`).
+- [x] UC-2: Clicking an Active Path opens the **Trance Reader** at the exact next lesson (prioritizing `in_progress` first, then the unlocked `Ready` node with the highest downstream child count) and scrolls smoothly to `lastParagraphIndex`, offering a `1 of K Unlocked` branch switcher when parallel DAG siblings exist.
+- [x] UC-3: The **Trance Reader** renders: (1) Pre-Read **Intrigue Question** + collapsible `gkNotes` pills (rendered *only* if non-empty), (2) 800–1,100w prose formatted with `52ch` width, `1.5` line-height, bold `### Sub-Topic Headings`, and tinted **Twist / Surprise Callout**, (3) 3-segment `2px` top progress thread (zero timers), and (4) `☰` Slide-Out Path Menu listing Completed vs. Remaining nodes + `Clear & Re-Paste`.
+- [x] UC-4: **Dual Completion Engine:** When Q&A is ON, answering `closingCheck` marks the node `completed`, recomputes DAG unlocks, and reveals the `"Pull Up for Next Lesson"` transition; when Q&A is OFF, reaching >=90% scroll depth after >=45s reading dwell auto-completes and chains seamlessly into the next unlocked lesson.
+
+## Edge Cases
+- [x] EC-1: Fast-skimming to the bottom in `<45s` with Q&A OFF does *not* falsely mark a 1,000-word chapter `completed` (shows a subtle manual `"Mark Completed & Continue"` button instead).
+- [x] EC-2: Clicking an Active Path whose unlocked DAG nodes all have `hasContent = false` (`0 Ready`) displays a clean 1-tap `"Refuel Next 3 Chapters in Plan ->"` card instead of an empty reader.
+- [x] EC-3: Markdown rendering strips any accidental half-word Bionic bolding while preserving sparse semantic `**bold phrases**` and `###` sub-topic hierarchy.
+
+## Verification Tests (Required Before Checking Off)
+- [x] TEST-1: `npm test` passes DAG next-lesson tie-breaker tests (`in_progress` priority + downstream child count), 45s dwell + 90% scroll completion guard tests, and markdown section/heading parser tests.
+- [x] TEST-2: `npx tsc --noEmit` and `npm run build` succeed cleanly.
+- [x] TEST-3: Live check: pause/unpause Paths on `Home`, read a chapter with `###` headings and Twist callout, resume mid-chapter at `lastParagraphIndex`, complete via Q&A and via Q&A-OFF mode, and verify child nodes unlock in `☰` menu.
+
+## Status
+- Verified Live: [x]
+</file>
+
+<file path="lib/feed-engine.ts" action="create">
+import type { LocalConceptNode, LocalPath } from "@/lib/db";
+import { pickNextLessonForPath } from "@/lib/reader-engine";
+
+export interface FeedQueueItem {
+  path: LocalPath;
+  node: LocalConceptNode;
+}
+
+/**
+ * UC-1 & EC-1: Builds a round-robin interleaved stream of unlocked `Ready` chapters
+ * strictly across UNPAUSED Active Paths (`isPaused === false`), obeying each Path's
+ * topological DAG locks so locked child nodes never leak into the Feed.
+ */
+export function buildInterleavedFeedQueue(
+  paths: LocalPath[],
+  nodes: LocalConceptNode[]
+): FeedQueueItem[] {
+  const activePaths = paths
+    .filter((p) => !p.isPaused)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  if (activePaths.length === 0) return [];
+
+  const buckets: FeedQueueItem[][] = [];
+
+  for (const path of activePaths) {
+    const pathNodes = nodes.filter((n) => n.pathId === path.id);
+    const { unlockedReadySiblings } = pickNextLessonForPath(pathNodes);
+    if (unlockedReadySiblings.length > 0) {
+      buckets.push(
+        unlockedReadySiblings.map((node) => ({
+          path,
+          node,
+        }))
+      );
+    }
+  }
+
+  const interleaved: FeedQueueItem[] = [];
+  let depth = 0;
+  let addedAtDepth = true;
+
+  while (addedAtDepth) {
+    addedAtDepth = false;
+    for (const bucket of buckets) {
+      const candidate = bucket.at(depth);
+      if (candidate) {
+        interleaved.push(candidate);
+        addedAtDepth = true;
+      }
+    }
+    depth++;
+  }
+
+  return interleaved;
+}
+
+/**
+ * UC-2 & EC-2: Swaps to a different unlocked lesson hook when the user taps
+ * `Skip Hook` or swipes horizontally on the Intrigue Header—preferring a different
+ * Active Path first for maximum novelty, or cycling parallel siblings within 1 Path.
+ */
+export function pickNextHookAfterSkip(params: {
+  queue: FeedQueueItem[];
+  currentNodeId: string | null;
+}): {
+  next: FeedQueueItem | null;
+  onlyOneAvailable: boolean;
+} {
+  const { queue, currentNodeId } = params;
+  if (queue.length === 0) {
+    return { next: null, onlyOneAvailable: false };
+  }
+
+  if (queue.length === 1) {
+    return { next: queue.at(0) ?? null, onlyOneAvailable: true };
+  }
+
+  const currentIdx = queue.findIndex((item) => item.node.id === currentNodeId);
+  if (currentIdx === -1) {
+    return { next: queue.at(0) ?? null, onlyOneAvailable: false };
+  }
+
+  const currentItem = queue.at(currentIdx)!;
+
+  // First pass: look cyclically for an unlocked chapter from a DIFFERENT Active Path
+  for (let offset = 1; offset < queue.length; offset++) {
+    const candidate = queue.at((currentIdx + offset) % queue.length)!;
+    if (candidate.path.id !== currentItem.path.id) {
+      return { next: candidate, onlyOneAvailable: false };
+    }
+  }
+
+  // Second pass (EC-2): only 1 Active Path has ready items -> cycle parallel sibling nodes
+  const sibling = queue.at((currentIdx + 1) % queue.length) ?? null;
+  return { next: sibling, onlyOneAvailable: false };
+}
+</file>
+
+<file path="components/TranceReader.tsx" action="update">
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  Menu,
+  X,
+  ChevronDown,
+  Sparkles,
+  CheckCircle2,
+  CircleDot,
+  Lock,
+  RotateCcw,
+  ArrowRight,
+  Zap,
+} from "lucide-react";
+import {
+  db,
+  recomputePathUnlocks,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  computeThreeSegmentProgress,
+  evaluateImplicitScrollCompletion,
+  parseStoryBlocks,
+} from "@/lib/reader-engine";
+import {
+  createScrollProgressSyncer,
+  enqueueSyncMutations,
+} from "@/lib/sync-client";
+
+interface TranceReaderProps {
+  path: LocalPath;
+  node: LocalConceptNode;
+  episode: LocalEpisode;
+  allPathNodes: LocalConceptNode[];
+  unlockedReadySiblings: LocalConceptNode[];
+  enableClosingQA: boolean;
+  onToggleClosingQA: (enabled: boolean) => void;
+  onSelectNode: (nodeId: string) => void;
+  onBackToHome: () => void;
+  onGoToPlanForRefuel: () => void;
+}
+
+export function renderInlineBold(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+export function TranceReader({
+  path,
+  node,
+  episode,
+  allPathNodes,
+  unlockedReadySiblings,
+  enableClosingQA,
+  onToggleClosingQA,
+  onSelectNode,
+  onBackToHome,
+  onGoToPlanForRefuel,
+}: TranceReaderProps) {
+  const [headerVisible, setHeaderVisible] = useState(true);
+  const [gkOpen, setGkOpen] = useState(false);
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
+  const [scrollRatio, setScrollRatio] = useState(0);
+  const [dwellSeconds, setDwellSeconds] = useState(0);
+  const [selectedOption, setSelectedOption] = useState<number | null>(null);
+  const [completedNow, setCompletedNow] = useState(
+    () => node.status === "completed" || node.status === "skipped"
+  );
+
+  const articleRef = useRef<HTMLElement | null>(null);
+  const lastScrollYRef = useRef(0);
+  const completingRef = useRef(false);
+
+  const blocks = useMemo(
+    () => parseStoryBlocks(episode.bodyMarkdown),
+    [episode.bodyMarkdown]
+  );
+
+  const totalParagraphs = useMemo(
+    () => blocks.filter((b) => b.type === "paragraph").length,
+    [blocks]
+  );
+
+  const twistInsertParagraphIdx = useMemo(
+    () => Math.max(1, Math.floor(totalParagraphs * 0.65)),
+    [totalParagraphs]
+  );
+
+  // On mount for this chapter (keyed by node.id in HomeHub), promote unlocked -> in_progress & scroll to saved paragraph
+  useEffect(() => {
+    if (node.status === "unlocked") {
+      const now = new Date().toISOString();
+      const updatedNode: LocalConceptNode = {
+        ...node,
+        status: "in_progress",
+        updatedAt: now,
+      };
+      const updatedPath: LocalPath = {
+        ...path,
+        lastActiveNodeId: node.id,
+        updatedAt: now,
+      };
+      void db.conceptNodes.put(updatedNode);
+      void db.paths.put(updatedPath);
+      void enqueueSyncMutations([
+        {
+          entityType: "node",
+          entityId: updatedNode.id,
+          action: "upsert",
+          payload: updatedNode,
+          updatedAt: now,
+        },
+        {
+          entityType: "path",
+          entityId: updatedPath.id,
+          action: "upsert",
+          payload: updatedPath,
+          updatedAt: now,
+        },
+      ]);
+    }
+
+    const timer = setTimeout(() => {
+      if (node.lastParagraphIndex > 0 && articleRef.current) {
+        const targetEl = articleRef.current.querySelector(
+          `[data-paragraph-index="${node.lastParagraphIndex}"]`
+        );
+        if (targetEl && "scrollIntoView" in targetEl) {
+          targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          return;
+        }
+      }
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    }, 60);
+
+    return () => clearTimeout(timer);
+  }, [node, path]);
+
+  // Active reading dwell clock
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        setDwellSeconds((prev) => prev + 1);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const progressSyncer = useMemo(
+    () =>
+      createScrollProgressSyncer({
+        onLocalPersist: async (targetNodeId, paragraphIdx) => {
+          const latest = await db.conceptNodes.get(targetNodeId);
+          if (!latest || latest.status === "completed") return;
+          await db.conceptNodes.update(targetNodeId, {
+            lastParagraphIndex: paragraphIdx,
+            updatedAt: new Date().toISOString(),
+          });
+        },
+        onCloudFlush: async (targetNodeId, paragraphIdx) => {
+          const latest = await db.conceptNodes.get(targetNodeId);
+          if (!latest) return;
+          const now = new Date().toISOString();
+          const payload: LocalConceptNode = {
+            ...latest,
+            lastParagraphIndex: paragraphIdx,
+            updatedAt: now,
+          };
+          await enqueueSyncMutations([
+            {
+              entityType: "node",
+              entityId: payload.id,
+              action: "upsert",
+              payload,
+              updatedAt: now,
+            },
+          ]);
+        },
+      }),
+    []
+  );
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        void progressSyncer.flushImmediately();
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      void progressSyncer.flushImmediately();
+    };
+  }, [progressSyncer]);
+
+  useEffect(() => {
+    function handleScroll() {
+      const y = window.scrollY;
+      const docHeight =
+        document.documentElement.scrollHeight - window.innerHeight;
+      const ratio = docHeight > 0 ? Math.min(1, Math.max(0, y / docHeight)) : 1;
+      setScrollRatio(ratio);
+
+      if (y <= 32) {
+        setHeaderVisible(true);
+      } else if (y - lastScrollYRef.current > 12) {
+        setHeaderVisible(false);
+        setBranchMenuOpen(false);
+      } else if (lastScrollYRef.current - y > 6) {
+        setHeaderVisible(true);
+      }
+      lastScrollYRef.current = y;
+
+      if (articleRef.current) {
+        const paragraphs = articleRef.current.querySelectorAll(
+          "[data-paragraph-index]"
+        );
+        const viewportMid = window.innerHeight * 0.45;
+        let activeIdx = 0;
+        paragraphs.forEach((el) => {
+          const rect = el.getBoundingClientRect();
+          if (rect.top <= viewportMid) {
+            const parsed = Number(el.getAttribute("data-paragraph-index") ?? 0);
+            if (!Number.isNaN(parsed)) activeIdx = parsed;
+          }
+        });
+        progressSyncer.recordScroll(node.id, activeIdx);
+      }
+    }
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, [node.id, progressSyncer]);
+
+  const markLessonCompleted = useCallback(async () => {
+    if (completingRef.current || completedNow) return;
+    completingRef.current = true;
+
+    const now = new Date().toISOString();
+    const completedNode: LocalConceptNode = {
+      ...node,
+      status: "completed",
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    };
+
+    await db.conceptNodes.put(completedNode);
+    const newlyUnlocked = await recomputePathUnlocks(path.id);
+    const updatedPath: LocalPath = {
+      ...path,
+      lastActiveNodeId: null,
+      updatedAt: now,
+    };
+    await db.paths.put(updatedPath);
+
+    await enqueueSyncMutations([
+      {
+        entityType: "path",
+        entityId: updatedPath.id,
+        action: "upsert",
+        payload: updatedPath,
+        updatedAt: now,
+      },
+      {
+        entityType: "node",
+        entityId: completedNode.id,
+        action: "upsert",
+        payload: completedNode,
+        updatedAt: now,
+      },
+      ...newlyUnlocked.map((child) => ({
+        entityType: "node" as const,
+        entityId: child.id,
+        action: "upsert" as const,
+        payload: child,
+        updatedAt: child.updatedAt,
+      })),
+    ]);
+
+    setCompletedNow(true);
+  }, [completedNow, node, path]);
+
+  const hasValidCheck =
+    Boolean(episode.closingCheck) &&
+    (episode.closingCheck?.options.length ?? 0) >= 2;
+  const effectiveQAEnabled = enableClosingQA && hasValidCheck;
+
+  const implicitState = evaluateImplicitScrollCompletion({
+    enableClosingQA: effectiveQAEnabled,
+    scrollProgressRatio: scrollRatio,
+    dwellSeconds,
+    alreadyCompleted: completedNow,
+  });
+
+  useEffect(() => {
+    if (implicitState.shouldAutoComplete) {
+      void markLessonCompleted();
+    }
+  }, [implicitState.shouldAutoComplete, markLessonCompleted]);
+
+  async function handleClearCurrentChapter() {
+    const now = new Date().toISOString();
+    const resetNode: LocalConceptNode = {
+      ...node,
+      hasContent: false,
+      lastParagraphIndex: 0,
+      status: "unlocked",
+      updatedAt: now,
+    };
+    await db.transaction("rw", db.episodes, db.conceptNodes, async () => {
+      await db.episodes.delete(node.id);
+      await db.conceptNodes.put(resetNode);
+    });
+    await enqueueSyncMutations([
+      {
+        entityType: "episode",
+        entityId: node.id,
+        action: "delete",
+        updatedAt: now,
+      },
+      {
+        entityType: "node",
+        entityId: resetNode.id,
+        action: "upsert",
+        resetStatus: true,
+        payload: resetNode,
+        updatedAt: now,
+      },
+    ]);
+    setChecklistOpen(false);
+    onGoToPlanForRefuel();
+  }
+
+  const nextUpNode = useMemo(() => {
+    const remainingReady = allPathNodes.filter(
+      (n) =>
+        n.id !== node.id &&
+        n.hasContent &&
+        (n.status === "unlocked" || n.status === "in_progress")
+    );
+    return remainingReady.at(0) ?? null;
+  }, [allPathNodes, node.id]);
+
+  const [seg1, seg2, seg3] = computeThreeSegmentProgress(scrollRatio);
+  const siblingPosition =
+    unlockedReadySiblings.findIndex((s) => s.id === node.id) + 1;
+
+  return (
+    <div className="min-h-dvh pb-28">
+      <div className="fixed top-0 left-0 right-0 z-50 grid grid-cols-3 gap-1 px-0.5 bg-transparent pointer-events-none">
+        {[seg1, seg2, seg3].map((pct, idx) => (
+          <div
+            key={idx}
+            className="h-[2.5px] w-full overflow-hidden"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+          >
+            <div
+              className="h-full transition-all duration-150"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+
+      <header
+        className={`sticky top-0.5 z-40 border-b backdrop-blur-md px-4 py-3 transition-transform duration-300 ${
+          headerVisible ? "translate-y-0" : "-translate-y-full"
+        }`}
+        style={{
+          backgroundColor:
+            "color-mix(in srgb, var(--bg-canvas) 90%, transparent)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="max-w-2xl mx-auto flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onBackToHome}
+            className="inline-flex items-center gap-1.5 text-xs font-bold py-1.5 px-2.5 rounded-xl border cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Home
+          </button>
+
+          {unlockedReadySiblings.length > 1 ? (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setBranchMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 text-xs font-bold py-1.5 px-3 rounded-xl border cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--accent-curiosity)",
+                  color: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {siblingPosition || 1} of {unlockedReadySiblings.length} Unlocked
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+
+              {branchMenuOpen && (
+                <div
+                  className="absolute left-1/2 -translate-x-1/2 mt-2 w-64 rounded-2xl border p-2 shadow-xl z-50 space-y-1"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  {unlockedReadySiblings.map((sib) => (
+                    <button
+                      key={sib.id}
+                      type="button"
+                      onClick={() => {
+                        setBranchMenuOpen(false);
+                        onSelectNode(sib.id);
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                      style={{
+                        backgroundColor:
+                          sib.id === node.id ? "var(--bg-card)" : "transparent",
+                        color:
+                          sib.id === node.id
+                            ? "var(--accent-curiosity)"
+                            : "var(--text-body)",
+                        fontFamily: "var(--font-heading), sans-serif",
+                      }}
+                    >
+                      {sib.nodeKey} · {sib.microTitle}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <span
+              className="text-xs font-bold truncate max-w-[180px]"
+              style={{
+                color: "var(--text-muted)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {path.title}
+            </span>
+          )}
+
+          <button
+            type="button"
+            aria-label="Open Path Checklist Menu"
+            onClick={() => setChecklistOpen(true)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold py-1.5 px-2.5 rounded-xl border cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      <article ref={articleRef} className="story-reader pt-7">
+        <div
+          className="rounded-2xl border p-5 mb-8 space-y-3"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div
+            className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            <span style={{ color: "var(--accent-curiosity)" }}>
+              {path.title} · {node.nodeKey}
+            </span>
+            {completedNow && (
+              <span style={{ color: "var(--accent-mastery)" }}>Mastered</span>
+            )}
+          </div>
+
+          <h1
+            className="text-2xl font-extrabold leading-tight"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            {node.microTitle}
+          </h1>
+
+          <div
+            className="pt-2 border-t"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <div
+              className="text-[11px] font-bold uppercase tracking-wider mb-1 flex items-center gap-1"
+              style={{
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Opening Intrigue
+            </div>
+            <p className="text-base font-bold mb-0 leading-snug">
+              {node.intrigueQuestion}
+            </p>
+          </div>
+
+          {episode.gkNotes.length > 0 && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setGkOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                <Sparkles
+                  className="w-3.5 h-3.5"
+                  style={{ color: "var(--accent-curiosity)" }}
+                />
+                {episode.gkNotes.length} Quick Prerequisite
+                {episode.gkNotes.length > 1 ? "s" : ""}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${
+                    gkOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {gkOpen && (
+                <ul
+                  className="mt-2.5 p-3.5 rounded-xl border space-y-2 text-sm"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  {episode.gkNotes.map((note, idx) => (
+                    <li key={idx} className="leading-snug">
+                      {renderInlineBold(note)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+
+        {blocks.map((block, idx) => {
+          if (block.type === "heading") {
+            return <h3 key={`h-${idx}`}>{block.text}</h3>;
+          }
+
+          const showTwistAfterThis =
+            Boolean(episode.twistCallout) &&
+            block.paragraphIndex === twistInsertParagraphIdx;
+
+          return (
+            <React.Fragment key={`p-${block.paragraphIndex}`}>
+              <p data-paragraph-index={block.paragraphIndex}>
+                {renderInlineBold(block.text)}
+              </p>
+
+              {showTwistAfterThis && episode.twistCallout && (
+                <aside
+                  className="my-7 p-4 rounded-2xl border-l-4"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderLeftColor: "var(--accent-curiosity)",
+                  }}
+                >
+                  <div
+                    className="text-xs font-extrabold uppercase tracking-wider mb-1.5 flex items-center gap-1.5"
+                    style={{
+                      color: "var(--accent-curiosity)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {(episode.twistType || "Plot Twist").replace(/_/g, " ")}
+                  </div>
+                  <p className="text-base font-medium mb-0 leading-relaxed">
+                    {renderInlineBold(episode.twistCallout)}
+                  </p>
+                </aside>
+              )}
+            </React.Fragment>
+          );
+        })}
+
+        <section
+          className="mt-10 pt-6 border-t space-y-4"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          {effectiveQAEnabled && episode.closingCheck && (
+            <div
+              className="rounded-2xl border p-5 space-y-3.5"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--border-subtle)",
+              }}
+            >
+              <div
+                className="text-xs font-extrabold uppercase tracking-wider"
+                style={{
+                  color: completedNow
+                    ? "var(--accent-mastery)"
+                    : "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Closing Curiosity Check
+              </div>
+              <p className="text-base font-bold mb-2 leading-snug">
+                {episode.closingCheck.question}
+              </p>
+
+              <div className="space-y-2">
+                {episode.closingCheck.options.map((opt, idx) => {
+                  const isPicked = selectedOption === idx;
+                  const isCorrect = idx === episode.closingCheck?.correctIndex;
+
+                  let borderCol = "var(--border-subtle)";
+                  if (isPicked && isCorrect) {
+                    borderCol = "var(--accent-mastery)";
+                  } else if (isPicked && !isCorrect) {
+                    borderCol = "var(--accent-curiosity)";
+                  }
+
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setSelectedOption(idx);
+                        if (isCorrect) {
+                          void markLessonCompleted();
+                        }
+                      }}
+                      className="w-full text-left px-4 py-3 rounded-xl border text-sm font-semibold cursor-pointer transition-all"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: borderCol,
+                      }}
+                    >
+                      {opt}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedOption !== null &&
+                selectedOption !== episode.closingCheck.correctIndex && (
+                  <p
+                    className="text-xs font-bold mb-0"
+                    style={{ color: "var(--accent-curiosity)" }}
+                  >
+                    Not quite—give another option a tap!
+                  </p>
+                )}
+            </div>
+          )}
+
+          {!effectiveQAEnabled &&
+            !completedNow &&
+            implicitState.showManualFastSkimPrompt && (
+              <div
+                className="rounded-2xl border p-5 text-center space-y-3"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <p
+                  className="text-xs mb-0"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Reached the end quickly—ready to mark this chapter mastered
+                  and unlock dependent topics?
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void markLessonCompleted()}
+                  className="px-5 py-2.5 rounded-xl text-xs font-bold text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-mastery)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Mark Completed &amp; Unlock Children
+                </button>
+              </div>
+            )}
+
+          {completedNow && (
+            <div
+              className="rounded-2xl border p-5 flex flex-col sm:flex-row items-center justify-between gap-4"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--accent-mastery)",
+              }}
+            >
+              <div className="flex items-center gap-2.5">
+                <CheckCircle2
+                  className="w-5 h-5 shrink-0"
+                  style={{ color: "var(--accent-mastery)" }}
+                />
+                <div>
+                  <div
+                    className="text-sm font-extrabold"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    Chapter Mastered!
+                  </div>
+                  <div
+                    className="text-xs"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {nextUpNode
+                      ? `Up next: ${nextUpNode.microTitle}`
+                      : "All ready chapters in this Path completed."}
+                  </div>
+                </div>
+              </div>
+
+              {nextUpNode ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectNode(nextUpNode.id)}
+                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl font-bold text-xs text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Next Unlocked Lesson
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onGoToPlanForRefuel}
+                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl font-bold text-xs text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Refuel Next Batch in Plan &rarr;
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      </article>
+
+      {checklistOpen && (
+        <div
+          onClick={() => setChecklistOpen(false)}
+          role="presentation"
+          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs cursor-pointer"
+        >
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Path Progress Checklist"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm h-full border-l p-5 overflow-y-auto flex flex-col justify-between gap-6 cursor-default"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="space-y-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2
+                    className="text-base font-extrabold"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    {path.title}
+                  </h2>
+                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                    Completed vs. Remaining Chapters
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChecklistOpen(false)}
+                  className="p-2 rounded-full border cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div
+                className="flex items-center justify-between p-3.5 rounded-xl border"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <span
+                  className="text-xs font-bold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  Closing Q&amp;A Check
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enableClosingQA}
+                  onClick={() => onToggleClosingQA(!enableClosingQA)}
+                  className="w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: enableClosingQA
+                      ? "var(--accent-mastery)"
+                      : "var(--border-subtle)",
+                  }}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                      enableClosingQA ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {allPathNodes.map((item) => {
+                  const isDone =
+                    item.status === "completed" || item.status === "skipped";
+                  const isReadable =
+                    item.hasContent &&
+                    (item.status === "unlocked" ||
+                      item.status === "in_progress" ||
+                      isDone);
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={!isReadable}
+                      onClick={() => {
+                        if (isReadable) {
+                          setChecklistOpen(false);
+                          onSelectNode(item.id);
+                        }
+                      }}
+                      className="w-full text-left p-3 rounded-xl border flex items-start gap-2.5 disabled:opacity-55 cursor-pointer disabled:cursor-not-allowed"
+                      style={{
+                        backgroundColor:
+                          item.id === node.id
+                            ? "var(--bg-card)"
+                            : "transparent",
+                        borderColor:
+                          item.id === node.id
+                            ? "var(--accent-curiosity)"
+                            : "var(--border-subtle)",
+                      }}
+                    >
+                      {isDone ? (
+                        <CheckCircle2
+                          className="w-4 h-4 mt-0.5 shrink-0"
+                          style={{ color: "var(--accent-mastery)" }}
+                        />
+                      ) : item.status === "locked" ? (
+                        <Lock
+                          className="w-4 h-4 mt-0.5 shrink-0"
+                          style={{ color: "var(--text-muted)" }}
+                        />
+                      ) : (
+                        <CircleDot
+                          className="w-4 h-4 mt-0.5 shrink-0"
+                          style={{ color: "var(--accent-curiosity)" }}
+                        />
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className="text-xs font-extrabold leading-snug"
+                          style={{
+                            fontFamily: "var(--font-heading), sans-serif",
+                          }}
+                        >
+                          {item.nodeKey} · {item.microTitle}
+                        </div>
+                        <div
+                          className="text-[11px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {isDone
+                            ? item.status === "skipped"
+                              ? "Skipped (Known GK)"
+                              : "Completed"
+                            : item.status === "locked"
+                              ? `Needs: ${item.prerequisites.join(", ")}`
+                              : item.hasContent
+                                ? "Ready to Read"
+                                : "Unlocked · Needs Text in Plan"}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleClearCurrentChapter()}
+              className="w-full py-2.5 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Clear &amp; Re-Paste This Chapter
+            </button>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/HomeHub.tsx" action="update">
+"use client";
+
+import React, { useMemo, useState } from "react";
+import { useLiveQuery } from "dexie-react-hooks";
+import {
+  BookOpen,
+  Pause,
+  Play,
+  Zap,
+  ArrowRight,
+  Sparkles,
+  ArrowLeft,
+} from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import {
+  db,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  findResumeCandidate,
+  pickNextLessonForPath,
+} from "@/lib/reader-engine";
+import { enqueueSyncMutations } from "@/lib/sync-client";
+import { TranceReader } from "@/components/TranceReader";
+
+interface HomeHubProps {
+  user: PublicUser;
+  enableClosingQA: boolean;
+  onToggleClosingQA: (enabled: boolean) => void;
+  onOpenPlanStudio: () => void;
+  onReaderOpenChange: (isOpen: boolean) => void;
+}
+
+export function HomeHub({
+  user,
+  enableClosingQA,
+  onToggleClosingQA,
+  onOpenPlanStudio,
+  onReaderOpenChange,
+}: HomeHubProps) {
+  const [openedPathId, setOpenedPathId] = useState<string | null>(null);
+  const [explicitNodeId, setExplicitNodeId] = useState<string | null>(null);
+
+  const paths = useLiveQuery(
+    () => db.paths.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalPath[]
+  );
+
+  const nodes = useLiveQuery(
+    () => db.conceptNodes.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalConceptNode[]
+  );
+
+  const activePaths = useMemo(
+    () =>
+      paths
+        .filter((p) => !p.isPaused)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [paths]
+  );
+
+  const pausedPaths = useMemo(
+    () =>
+      paths
+        .filter((p) => p.isPaused)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [paths]
+  );
+
+  const resumeCandidate = useMemo(
+    () => findResumeCandidate(paths, nodes),
+    [paths, nodes]
+  );
+
+  const openedPath = useMemo(
+    () => paths.find((p) => p.id === openedPathId) ?? null,
+    [paths, openedPathId]
+  );
+
+  const openedPathNodes = useMemo(
+    () => nodes.filter((n) => n.pathId === openedPathId),
+    [nodes, openedPathId]
+  );
+
+  const lessonSelection = useMemo(() => {
+    if (!openedPath) return null;
+    return pickNextLessonForPath(
+      openedPathNodes,
+      explicitNodeId ?? openedPath.lastActiveNodeId
+    );
+  }, [openedPath, openedPathNodes, explicitNodeId]);
+
+  const activeEpisode = useLiveQuery(
+    async () =>
+      lessonSelection?.primary
+        ? ((await db.episodes.get(lessonSelection.primary.id)) ?? null)
+        : null,
+    [lessonSelection?.primary?.id],
+    null as LocalEpisode | null
+  );
+
+  function openPathReader(pathId: string, preferredNodeId?: string | null) {
+    setOpenedPathId(pathId);
+    setExplicitNodeId(preferredNodeId ?? null);
+    onReaderOpenChange(true);
+  }
+
+  function closePathReader() {
+    setOpenedPathId(null);
+    setExplicitNodeId(null);
+    onReaderOpenChange(false);
+  }
+
+  async function handleTogglePause(path: LocalPath, e: React.MouseEvent) {
+    e.stopPropagation();
+    const now = new Date().toISOString();
+    const updated: LocalPath = {
+      ...path,
+      isPaused: !path.isPaused,
+      updatedAt: now,
+    };
+    await db.paths.put(updated);
+    await enqueueSyncMutations([
+      {
+        entityType: "path",
+        entityId: updated.id,
+        action: "upsert",
+        payload: updated,
+        updatedAt: now,
+      },
+    ]);
+  }
+
+  if (openedPath && lessonSelection) {
+    if (!lessonSelection.primary) {
+      const allDone =
+        openedPathNodes.length > 0 &&
+        openedPathNodes.every(
+          (n) => n.status === "completed" || n.status === "skipped"
+        );
+
+      return (
+        <div className="max-w-xl mx-auto px-5 pt-8 space-y-5">
+          <button
+            type="button"
+            onClick={closePathReader}
+            className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Home
+          </button>
+
+          <div
+            className="rounded-2xl border p-7 text-center space-y-4"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <Sparkles
+              className="w-8 h-8 mx-auto"
+              style={{
+                color: allDone
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            />
+            <h2
+              className="text-xl font-extrabold"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              {allDone
+                ? `You Mastered "${openedPath.title}"!`
+                : `${lessonSelection.unlockedNeedsContentCount} Unlocked Chapter(s) Need Text`}
+            </h2>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              {allDone
+                ? "Every node in this prerequisite DAG has been completed."
+                : "Copy the next 3-Chapter Batch Prompt in Plan Studio and paste your Web LLM's Light-Novel reply to continue reading."}
+            </p>
+            {!allDone && (
+              <button
+                type="button"
+                onClick={() => {
+                  closePathReader();
+                  onOpenPlanStudio();
+                }}
+                className="px-5 py-3 rounded-xl font-bold text-sm text-white inline-flex items-center gap-2 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Refuel Next 3 Chapters in Plan &rarr;
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (!activeEpisode) {
+      return <div className="min-h-dvh" />;
+    }
+
+    return (
+      <TranceReader
+        key={lessonSelection.primary.id}
+        path={openedPath}
+        node={lessonSelection.primary}
+        episode={activeEpisode}
+        allPathNodes={openedPathNodes}
+        unlockedReadySiblings={lessonSelection.unlockedReadySiblings}
+        enableClosingQA={enableClosingQA}
+        onToggleClosingQA={onToggleClosingQA}
+        onSelectNode={(nextId) => setExplicitNodeId(nextId)}
+        onBackToHome={closePathReader}
+        onGoToPlanForRefuel={() => {
+          closePathReader();
+          onOpenPlanStudio();
+        }}
+      />
+    );
+  }
+
+  if (paths.length === 0) {
+    return (
+      <section
+        className="rounded-2xl border p-7 text-center space-y-4"
+        style={{
+          backgroundColor: "var(--bg-card)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <BookOpen
+          className="w-8 h-8 mx-auto"
+          style={{ color: "var(--accent-curiosity)" }}
+        />
+        <div className="max-w-md mx-auto space-y-1.5">
+          <h2
+            className="text-xl font-extrabold"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            Welcome, @{user.username}
+          </h2>
+          <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+            Your Active Learning Paths live here on top, while Paused Paths sink
+            to the bottom. Architect your first Path in Plan Studio!
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenPlanStudio}
+          className="px-5 py-2.5 rounded-xl font-bold text-sm text-white cursor-pointer"
+          style={{
+            backgroundColor: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          Open Plan Studio &rarr;
+        </button>
+      </section>
+    );
+  }
+
+  function renderPathCard(path: LocalPath) {
+    const pNodes = nodes.filter((n) => n.pathId === path.id);
+    const total = pNodes.length || 1;
+    const done = pNodes.filter(
+      (n) => n.status === "completed" || n.status === "skipped"
+    ).length;
+    const readyCount = pNodes.filter(
+      (n) =>
+        (n.status === "unlocked" || n.status === "in_progress") && n.hasContent
+    ).length;
+    const pct = Math.round((done / total) * 100);
+
+    return (
+      <div
+        key={path.id}
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          if (!path.isPaused) {
+            openPathReader(path.id);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !path.isPaused) {
+            openPathReader(path.id);
+          }
+        }}
+        className={`rounded-2xl border p-5 transition-all space-y-3.5 ${
+          path.isPaused
+            ? "opacity-65 cursor-default"
+            : "cursor-pointer hover:shadow-xs"
+        }`}
+        style={{
+          backgroundColor: "var(--bg-card)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h3
+              className="text-base font-extrabold leading-snug"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              {path.title}
+            </h3>
+            <p
+              className="text-xs line-clamp-1"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {path.targetOutcome}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => void handleTogglePause(path, e)}
+            title={path.isPaused ? "Resume Path" : "Pause Path"}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold shrink-0 cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+              color: path.isPaused
+                ? "var(--accent-mastery)"
+                : "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {path.isPaused ? (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                Resume
+              </>
+            ) : (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                Pause
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <div
+            className="h-2 w-full rounded-full overflow-hidden"
+            style={{ backgroundColor: "var(--bg-canvas)" }}
+          >
+            <div
+              className="h-full rounded-full transition-all"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: "var(--accent-mastery)",
+              }}
+            />
+          </div>
+
+          <div
+            className="flex items-center justify-between text-xs font-bold"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            <span style={{ color: "var(--text-muted)" }}>
+              {done}/{pNodes.length} Mastered ({pct}%)
+            </span>
+
+            {!path.isPaused && (
+              <span
+                style={{
+                  color:
+                    readyCount > 0
+                      ? "var(--accent-mastery)"
+                      : "var(--accent-curiosity)",
+                }}
+              >
+                {readyCount > 0
+                  ? `${readyCount} Ready to Read`
+                  : "Refuel in Plan →"}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-7">
+      {resumeCandidate && (
+        <button
+          type="button"
+          onClick={() =>
+            openPathReader(resumeCandidate.path.id, resumeCandidate.node.id)
+          }
+          className="w-full rounded-2xl border p-4 flex items-center justify-between gap-3 text-left cursor-pointer transition-all hover:shadow-xs"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--accent-curiosity)",
+          }}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+              style={{ backgroundColor: "var(--bg-canvas)" }}
+            >
+              <Zap
+                className="w-4 h-4"
+                style={{ color: "var(--accent-curiosity)" }}
+              />
+            </div>
+            <div className="min-w-0">
+              <div
+                className="text-[11px] font-extrabold uppercase tracking-wider"
+                style={{
+                  color: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Resume Last Read · Paragraph{" "}
+                {resumeCandidate.node.lastParagraphIndex + 1}
+              </div>
+              <div
+                className="text-sm font-bold truncate"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                {resumeCandidate.node.microTitle}
+              </div>
+            </div>
+          </div>
+          <ArrowRight
+            className="w-4 h-4 shrink-0"
+            style={{ color: "var(--accent-curiosity)" }}
+          />
+        </button>
+      )}
+
+      <section className="space-y-3">
+        <h2
+          className="text-xs font-extrabold uppercase tracking-wider"
+          style={{
+            color: "var(--text-muted)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          Active Learning Paths ({activePaths.length})
+        </h2>
+
+        {activePaths.length === 0 ? (
+          <div
+            className="rounded-2xl border p-5 text-sm"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+            }}
+          >
+            All your paths are currently paused below. Resume one or add a new
+            Path in Plan Studio.
+          </div>
+        ) : (
+          <div className="space-y-3">{activePaths.map(renderPathCard)}</div>
+        )}
+      </section>
+
+      {pausedPaths.length > 0 && (
+        <section className="space-y-3 pt-2">
+          <h2
+            className="text-xs font-extrabold uppercase tracking-wider"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Paused Paths · Excluded from Feed ({pausedPaths.length})
+          </h2>
+          <div className="space-y-3">{pausedPaths.map(renderPathCard)}</div>
+        </section>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/FeedStream.tsx" action="create">
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLiveQuery } from "dexie-react-hooks";
+import {
+  Zap,
+  RotateCw,
+  ChevronDown,
+  Sparkles,
+  CheckCircle2,
+  ArrowDown,
+} from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import {
+  db,
+  recomputePathUnlocks,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  buildInterleavedFeedQueue,
+  pickNextHookAfterSkip,
+  type FeedQueueItem,
+} from "@/lib/feed-engine";
+import {
+  computeThreeSegmentProgress,
+  evaluateImplicitScrollCompletion,
+  parseStoryBlocks,
+} from "@/lib/reader-engine";
+import { enqueueSyncMutations } from "@/lib/sync-client";
+import { renderInlineBold } from "@/components/TranceReader";
+
+interface FeedStreamProps {
+  user: PublicUser;
+  onOpenPlanStudio: () => void;
+}
+
+interface FeedChapterSurfaceProps {
+  currentItem: FeedQueueItem;
+  episode: LocalEpisode;
+  nextCandidate: FeedQueueItem | null;
+  feedQAEnabled: boolean;
+  onToggleFeedQA: () => void;
+  onSkipHook: () => void;
+  skipToast: string | null;
+  onAdvanceToNode: (nodeId: string) => void;
+  onOpenPlanStudio: () => void;
+}
+
+function FeedChapterSurface({
+  currentItem,
+  episode,
+  nextCandidate,
+  feedQAEnabled,
+  onToggleFeedQA,
+  onSkipHook,
+  skipToast,
+  onAdvanceToNode,
+  onOpenPlanStudio,
+}: FeedChapterSurfaceProps) {
+  const { path, node } = currentItem;
+  const [gkOpen, setGkOpen] = useState(false);
+  const [scrollRatio, setScrollRatio] = useState(0);
+  const [dwellSeconds, setDwellSeconds] = useState(0);
+  const [selectedOption, setSelectedOption] = useState<number | null>(null);
+  const [completedNow, setCompletedNow] = useState(false);
+
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const completingRef = useRef(false);
+
+  const blocks = useMemo(
+    () => parseStoryBlocks(episode.bodyMarkdown),
+    [episode.bodyMarkdown]
+  );
+
+  const totalParagraphs = useMemo(
+    () => blocks.filter((b) => b.type === "paragraph").length,
+    [blocks]
+  );
+
+  const twistInsertParagraphIdx = useMemo(
+    () => Math.max(1, Math.floor(totalParagraphs * 0.65)),
+    [totalParagraphs]
+  );
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  }, []);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        setDwellSeconds((prev) => prev + 1);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    function handleScroll() {
+      const y = window.scrollY;
+      const docHeight =
+        document.documentElement.scrollHeight - window.innerHeight;
+      const ratio = docHeight > 0 ? Math.min(1, Math.max(0, y / docHeight)) : 1;
+      setScrollRatio(ratio);
+    }
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, []);
+
+  const markCompletedInFeed = useCallback(async () => {
+    if (completingRef.current || completedNow) return;
+    completingRef.current = true;
+
+    const now = new Date().toISOString();
+    const completedNode: LocalConceptNode = {
+      ...node,
+      status: "completed",
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    };
+
+    await db.conceptNodes.put(completedNode);
+    const newlyUnlocked = await recomputePathUnlocks(path.id);
+    const updatedPath: LocalPath = {
+      ...path,
+      lastActiveNodeId: null,
+      updatedAt: now,
+    };
+    await db.paths.put(updatedPath);
+
+    await enqueueSyncMutations([
+      {
+        entityType: "path",
+        entityId: updatedPath.id,
+        action: "upsert",
+        payload: updatedPath,
+        updatedAt: now,
+      },
+      {
+        entityType: "node",
+        entityId: completedNode.id,
+        action: "upsert",
+        payload: completedNode,
+        updatedAt: now,
+      },
+      ...newlyUnlocked.map((child) => ({
+        entityType: "node" as const,
+        entityId: child.id,
+        action: "upsert" as const,
+        payload: child,
+        updatedAt: child.updatedAt,
+      })),
+    ]);
+
+    setCompletedNow(true);
+  }, [completedNow, node, path]);
+
+  const hasValidCheck =
+    Boolean(episode.closingCheck) &&
+    (episode.closingCheck?.options.length ?? 0) >= 2;
+  const effectiveQA = feedQAEnabled && hasValidCheck;
+
+  const implicitState = evaluateImplicitScrollCompletion({
+    enableClosingQA: effectiveQA,
+    scrollProgressRatio: scrollRatio,
+    dwellSeconds,
+    alreadyCompleted: completedNow,
+  });
+
+  useEffect(() => {
+    if (implicitState.shouldAutoComplete) {
+      void markCompletedInFeed();
+    }
+  }, [implicitState.shouldAutoComplete, markCompletedInFeed]);
+
+  // UC-2: Horizontal touch swipe on the Intrigue Header swaps hooks in <0.5s
+  function handleTouchStart(e: React.TouchEvent) {
+    const touch = e.touches.item(0);
+    if (!touch) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  }
+
+  function handleTouchEnd(e: React.TouchEvent) {
+    const start = touchStartRef.current;
+    const touch = e.changedTouches.item(0);
+    touchStartRef.current = null;
+    if (!start || !touch) return;
+
+    const deltaX = touch.clientX - start.x;
+    const deltaY = touch.clientY - start.y;
+    if (Math.abs(deltaX) > 55 && Math.abs(deltaX) > Math.abs(deltaY) * 1.4) {
+      onSkipHook();
+    }
+  }
+
+  const [seg1, seg2, seg3] = computeThreeSegmentProgress(scrollRatio);
+
+  return (
+    <div className="min-h-dvh pb-28">
+      {/* 3-Segment 2px Top Progress Thread */}
+      <div className="fixed top-0 left-0 right-0 z-50 grid grid-cols-3 gap-1 px-0.5 bg-transparent pointer-events-none">
+        {[seg1, seg2, seg3].map((pct, idx) => (
+          <div
+            key={idx}
+            className="h-[2.5px] w-full overflow-hidden"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+          >
+            <div
+              className="h-full transition-all duration-150"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+
+      {/* UC-4 & UC-2: Minimal Floating Control Strip (Skip Hook + Q&A Pill) */}
+      <div className="story-reader pt-4">
+        <div className="flex items-center justify-between gap-2 mb-4">
+          <button
+            type="button"
+            onClick={onSkipHook}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold cursor-pointer transition-transform active:scale-95"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <RotateCw
+              className="w-3.5 h-3.5"
+              style={{ color: "var(--accent-curiosity)" }}
+            />
+            Skip Hook
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleFeedQA}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: feedQAEnabled
+                ? "var(--accent-mastery)"
+                : "var(--border-subtle)",
+              color: feedQAEnabled
+                ? "var(--accent-mastery)"
+                : "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Closing Q&amp;A: {feedQAEnabled ? "ON" : "OFF"}
+          </button>
+        </div>
+
+        {skipToast && (
+          <div
+            role="status"
+            className="mb-4 px-3.5 py-2 rounded-xl border text-xs font-bold text-center"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {skipToast}
+          </div>
+        )}
+
+        {/* UC-1 & UC-2: Full-Attention Pre-Read Intrigue Doorway Card (Swipe Left/Right Enabled) */}
+        <div
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className="min-h-[62dvh] flex flex-col justify-between rounded-3xl border p-6 sm:p-8 mb-10"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider border"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              {path.title}
+            </span>
+
+            <span
+              className="text-xs font-bold"
+              style={{
+                color: "var(--text-muted)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {node.nodeKey}
+            </span>
+          </div>
+
+          <div className="my-8 space-y-4">
+            <p
+              className="text-2xl sm:text-3xl font-extrabold leading-snug mb-0"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              {node.intrigueQuestion}
+            </p>
+            <p
+              className="text-sm font-semibold mb-0"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {node.microTitle}
+            </p>
+
+            {/* Optional gkNotes Pills */}
+            {episode.gkNotes.length > 0 && (
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => setGkOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  <Sparkles
+                    className="w-3.5 h-3.5"
+                    style={{ color: "var(--accent-curiosity)" }}
+                  />
+                  {episode.gkNotes.length} Quick Prerequisite
+                  {episode.gkNotes.length > 1 ? "s" : ""}
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      gkOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+
+                {gkOpen && (
+                  <ul
+                    className="mt-2.5 p-3.5 rounded-xl border space-y-2 text-sm"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    {episode.gkNotes.map((note, idx) => (
+                      <li key={idx} className="leading-snug">
+                        {renderInlineBold(note)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div
+            className="flex items-center justify-between text-xs font-bold pt-4 border-t"
+            style={{
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <span>Scroll down to enter story</span>
+            <span>Swipe left/right to skip hook</span>
+          </div>
+        </div>
+
+        {/* UC-3: Seamless Melt-In Light-Novel Prose + Twist */}
+        {blocks.map((block, idx) => {
+          if (block.type === "heading") {
+            return <h3 key={`fh-${idx}`}>{block.text}</h3>;
+          }
+
+          const showTwistAfter =
+            Boolean(episode.twistCallout) &&
+            block.paragraphIndex === twistInsertParagraphIdx;
+
+          return (
+            <React.Fragment key={`fp-${block.paragraphIndex}`}>
+              <p>{renderInlineBold(block.text)}</p>
+
+              {showTwistAfter && episode.twistCallout && (
+                <aside
+                  className="my-7 p-4 rounded-2xl border-l-4"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderLeftColor: "var(--accent-curiosity)",
+                  }}
+                >
+                  <div
+                    className="text-xs font-extrabold uppercase tracking-wider mb-1.5 flex items-center gap-1.5"
+                    style={{
+                      color: "var(--accent-curiosity)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {(episode.twistType || "Plot Twist").replace(/_/g, " ")}
+                  </div>
+                  <p className="text-base font-medium mb-0 leading-relaxed">
+                    {renderInlineBold(episode.twistCallout)}
+                  </p>
+                </aside>
+              )}
+            </React.Fragment>
+          );
+        })}
+
+        {/* Bottom Chaining / Inline Next Intrigue Hook */}
+        <section
+          className="mt-12 pt-8 border-t space-y-5"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          {effectiveQA && episode.closingCheck && (
+            <div
+              className="rounded-2xl border p-5 space-y-3.5"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--border-subtle)",
+              }}
+            >
+              <div
+                className="text-xs font-extrabold uppercase tracking-wider"
+                style={{
+                  color: completedNow
+                    ? "var(--accent-mastery)"
+                    : "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Quick Recall Check
+              </div>
+              <p className="text-base font-bold mb-2 leading-snug">
+                {episode.closingCheck.question}
+              </p>
+
+              <div className="space-y-2">
+                {episode.closingCheck.options.map((opt, idx) => {
+                  const isPicked = selectedOption === idx;
+                  const isCorrect = idx === episode.closingCheck?.correctIndex;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setSelectedOption(idx);
+                        if (isCorrect) {
+                          void markCompletedInFeed();
+                        }
+                      }}
+                      className="w-full text-left px-4 py-3 rounded-xl border text-sm font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor:
+                          isPicked && isCorrect
+                            ? "var(--accent-mastery)"
+                            : isPicked
+                              ? "var(--accent-curiosity)"
+                              : "var(--border-subtle)",
+                      }}
+                    >
+                      {opt}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {!effectiveQA &&
+            !completedNow &&
+            implicitState.showManualFastSkimPrompt && (
+              <div
+                className="rounded-2xl border p-4 text-center space-y-2.5"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <p
+                  className="text-xs mb-0"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Scrolled fast—confirm mastery to unlock downstream topics:
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void markCompletedInFeed()}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-mastery)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  Complete &amp; Unlock Children
+                </button>
+              </div>
+            )}
+
+          {/* Inline Next Shuffled Mystery Card */}
+          {nextCandidate ? (
+            <div
+              onClick={() => {
+                if (completedNow || !effectiveQA) {
+                  onAdvanceToNode(nextCandidate.node.id);
+                }
+              }}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (completedNow || !effectiveQA)) {
+                  onAdvanceToNode(nextCandidate.node.id);
+                }
+              }}
+              className="rounded-3xl border p-6 space-y-3 cursor-pointer transition-all hover:shadow-sm"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: completedNow
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            >
+              <div className="flex items-center justify-between text-xs font-extrabold uppercase tracking-wider">
+                <span
+                  className="inline-flex items-center gap-1.5"
+                  style={{
+                    color: completedNow
+                      ? "var(--accent-mastery)"
+                      : "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {completedNow && <CheckCircle2 className="w-4 h-4" />}
+                  Next Up · {nextCandidate.path.title}
+                </span>
+                <ArrowDown
+                  className="w-4 h-4"
+                  style={{ color: "var(--accent-curiosity)" }}
+                />
+              </div>
+
+              <p
+                className="text-lg font-extrabold mb-0 leading-snug"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                {nextCandidate.node.intrigueQuestion}
+              </p>
+
+              <div
+                className="text-xs font-bold"
+                style={{
+                  color: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Tap to flow straight into {nextCandidate.node.microTitle} &rarr;
+              </div>
+            </div>
+          ) : completedNow ? (
+            <div
+              className="rounded-2xl border p-6 text-center space-y-3"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--accent-mastery)",
+              }}
+            >
+              <CheckCircle2
+                className="w-7 h-7 mx-auto"
+                style={{ color: "var(--accent-mastery)" }}
+              />
+              <div
+                className="text-base font-extrabold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                Stream Complete!
+              </div>
+              <button
+                type="button"
+                onClick={onOpenPlanStudio}
+                className="px-5 py-2.5 rounded-xl font-bold text-xs text-white cursor-pointer"
+                style={{
+                  backgroundColor: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Refuel Next 3 Chapters in Plan &rarr;
+              </button>
+            </div>
+          ) : null}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export function FeedStream({ user, onOpenPlanStudio }: FeedStreamProps) {
+  // UC-3 & UC-4: Closing Q&A defaults to OFF inside Feed for unbroken scrolling
+  const [feedQAEnabled, setFeedQAEnabled] = useState(false);
+  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [skipToast, setSkipToast] = useState<string | null>(null);
+
+  const paths = useLiveQuery(
+    () => db.paths.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalPath[]
+  );
+
+  const nodes = useLiveQuery(
+    () => db.conceptNodes.where("userId").equals(user.id).toArray(),
+    [user.id],
+    [] as LocalConceptNode[]
+  );
+
+  const queue = useMemo(
+    () => buildInterleavedFeedQueue(paths, nodes),
+    [paths, nodes]
+  );
+
+  const currentItem = useMemo(() => {
+    if (queue.length === 0) return null;
+    if (focusedNodeId) {
+      const found = queue.find((item) => item.node.id === focusedNodeId);
+      if (found) return found;
+    }
+    return queue.at(0) ?? null;
+  }, [queue, focusedNodeId]);
+
+  const currentEpisode = useLiveQuery(
+    async () =>
+      currentItem ? ((await db.episodes.get(currentItem.node.id)) ?? null) : null,
+    [currentItem?.node.id],
+    null as LocalEpisode | null
+  );
+
+  const nextCandidate = useMemo(() => {
+    if (!currentItem || queue.length <= 1) return null;
+    const { next } = pickNextHookAfterSkip({
+      queue,
+      currentNodeId: currentItem.node.id,
+    });
+    return next && next.node.id !== currentItem.node.id ? next : null;
+  }, [queue, currentItem]);
+
+  function handleSkipHook() {
+    const { next, onlyOneAvailable } = pickNextHookAfterSkip({
+      queue,
+      currentNodeId: currentItem?.node.id ?? null,
+    });
+
+    if (onlyOneAvailable) {
+      setSkipToast("Only 1 unlocked chapter ready right now.");
+      setTimeout(() => setSkipToast(null), 2200);
+      return;
+    }
+
+    if (next) {
+      setSkipToast(null);
+      setFocusedNodeId(next.node.id);
+    }
+  }
+
+  // EC-3: Rewarding "All Caught Up" card when 0 Ready chapters exist across unpaused Paths
+  if (queue.length === 0) {
+    return (
+      <div className="max-w-xl mx-auto px-5 pt-10">
+        <div
+          className="rounded-3xl border p-8 text-center space-y-4"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <Sparkles
+            className="w-9 h-9 mx-auto"
+            style={{ color: "var(--accent-mastery)" }}
+          />
+          <h2
+            className="text-xl font-extrabold"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            All Caught Up Across Active Paths
+          </h2>
+          <p className="text-sm leading-relaxed" style={{ color: "var(--text-muted)" }}>
+            Every hydrated chapter in your unpaused Learning Paths has been
+            completed (or no chapters have been pasted yet). Generate your next
+            3-chapter Light-Novel batch in Plan Studio!
+          </p>
+          <button
+            type="button"
+            onClick={onOpenPlanStudio}
+            className="px-5 py-3 rounded-xl font-bold text-sm text-white cursor-pointer"
+            style={{
+              backgroundColor: "var(--accent-curiosity)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            All Caught Up — Refuel Next 3 Chapters in Plan &rarr;
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentItem || !currentEpisode) {
+    return <div className="min-h-dvh" />;
+  }
+
+  return (
+    <FeedChapterSurface
+      key={currentItem.node.id}
+      currentItem={currentItem}
+      episode={currentEpisode}
+      nextCandidate={nextCandidate}
+      feedQAEnabled={feedQAEnabled}
+      onToggleFeedQA={() => setFeedQAEnabled((prev) => !prev)}
+      onSkipHook={handleSkipHook}
+      skipToast={skipToast}
+      onAdvanceToNode={(nextId) => setFocusedNodeId(nextId)}
+      onOpenPlanStudio={onOpenPlanStudio}
+    />
+  );
+}
+</file>
+
+<file path="components/AppShell.tsx" action="update">
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { SlidersHorizontal, RefreshCw } from "lucide-react";
+import type { PublicUser } from "@/lib/auth-service";
+import type { ReaderSettings } from "@/lib/db";
+import {
+  DEFAULT_READER_SETTINGS,
+  applyReaderSettingsToDOM,
+  clearLocalUserWorkspace,
+  computeNextNavVisibility,
+  loadOrCreateReaderSettings,
+  readCachedUser,
+  saveReaderSettings,
+  writeCachedUser,
+} from "@/lib/preferences";
+import { syncWorkspaceNow } from "@/lib/sync-client";
+import { IntroAuthScreen } from "@/components/IntroAuthScreen";
+import { BottomNavBar } from "@/components/BottomNavBar";
+import { PreferencesDrawer } from "@/components/PreferencesDrawer";
+import { PlanStudio } from "@/components/PlanStudio";
+import { HomeHub } from "@/components/HomeHub";
+import { FeedStream } from "@/components/FeedStream";
+
+export function AppShell() {
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [bootStatus, setBootStatus] = useState<"checking" | "ready">(
+    "checking"
+  );
+  const [settings, setSettings] = useState<ReaderSettings>(
+    DEFAULT_READER_SETTINGS
+  );
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [navVisible, setNavVisible] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [homeReaderImmersed, setHomeReaderImmersed] = useState(false);
+  const lastScrollYRef = useRef(0);
+
+  const triggerCloudSync = useCallback(async () => {
+    setSyncing(true);
+    try {
+      await syncWorkspaceNow();
+    } finally {
+      setSyncing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function initialize() {
+      const localPrefs = await loadOrCreateReaderSettings();
+      if (mounted) {
+        setSettings(localPrefs);
+        applyReaderSettingsToDOM(localPrefs);
+      }
+
+      const cached = readCachedUser();
+      if (cached && mounted) {
+        setUser(cached);
+        setBootStatus("ready");
+      }
+
+      try {
+        const res = await fetch("/api/auth/me", { method: "GET" });
+        if (res.status === 401) {
+          await clearLocalUserWorkspace();
+          if (mounted) {
+            setUser(null);
+            setBootStatus("ready");
+          }
+          return;
+        }
+
+        if (res.ok) {
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            user?: PublicUser;
+          };
+          if (data.authenticated && data.user && mounted) {
+            writeCachedUser(data.user);
+            setUser(data.user);
+            void triggerCloudSync();
+          }
+        }
+      } catch {
+        // Offline launch: local-first Dexie data remains instantly accessible
+      } finally {
+        if (mounted) {
+          setBootStatus("ready");
+        }
+      }
+    }
+
+    void initialize();
+    return () => {
+      mounted = false;
+    };
+  }, [triggerCloudSync]);
+
+  useEffect(() => {
+    if (!user) return;
+    function handleOnline() {
+      void triggerCloudSync();
+    }
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [user, triggerCloudSync]);
+
+  useEffect(() => {
+    function onScroll() {
+      const currentY = window.scrollY;
+      setNavVisible((prevVisible) =>
+        computeNextNavVisibility({
+          previousScrollY: lastScrollYRef.current,
+          currentScrollY: currentY,
+          currentlyVisible: prevVisible,
+        })
+      );
+      lastScrollYRef.current = currentY;
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  async function handleSelectTab(tab: ReaderSettings["lastTab"]) {
+    setNavVisible(true);
+    setHomeReaderImmersed(false);
+    const updated = await saveReaderSettings({ lastTab: tab });
+    setSettings(updated);
+  }
+
+  async function handleUpdateSettings(
+    partial: Partial<Omit<ReaderSettings, "id">>
+  ) {
+    const updated = await saveReaderSettings(partial);
+    setSettings(updated);
+  }
+
+  function handleAuthenticated(authedUser: PublicUser) {
+    writeCachedUser(authedUser);
+    setUser(authedUser);
+    void triggerCloudSync();
+  }
+
+  async function handleLogout() {
+    setPrefsOpen(false);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore offline network error during logout
+    }
+    await clearLocalUserWorkspace();
+    setUser(null);
+  }
+
+  if (bootStatus === "checking" && !user) {
+    return <div className="min-h-dvh" />;
+  }
+
+  if (!user) {
+    return <IntroAuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  const isImmersiveSurface =
+    (settings.lastTab === "home" && homeReaderImmersed) ||
+    settings.lastTab === "feed";
+  const containerMaxWidth =
+    settings.lastTab === "plan" ? "max-w-5xl" : "max-w-2xl";
+
+  return (
+    <div className="min-h-dvh flex flex-col pb-24">
+      {!(settings.lastTab === "home" && homeReaderImmersed) && (
+        <header
+          className={`sticky top-0 z-30 border-b backdrop-blur-md px-5 py-3.5 flex items-center justify-between transition-transform duration-300 ${
+            settings.lastTab === "feed" && !navVisible
+              ? "-translate-y-full"
+              : "translate-y-0"
+          }`}
+          style={{
+            backgroundColor:
+              "color-mix(in srgb, var(--bg-canvas) 88%, transparent)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="flex items-center gap-2.5">
+            <span
+              className="text-lg font-extrabold tracking-tight"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              ScrollNovel
+            </span>
+            <span
+              className="text-xs px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider border"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              {settings.lastTab}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void triggerCloudSync()}
+              title="Sync with Cloud"
+              className="p-2 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                color: syncing
+                  ? "var(--accent-curiosity)"
+                  : "var(--accent-mastery)",
+              }}
+            >
+              <RefreshCw
+                className={`w-4 h-4 ${syncing ? "animate-spin" : ""}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPrefsOpen(true)}
+              aria-label="Open Reader Preferences"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-card)",
+                borderColor: "var(--border-subtle)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Reader
+            </button>
+          </div>
+        </header>
+      )}
+
+      <main
+        className={
+          isImmersiveSurface
+            ? "flex-1 w-full"
+            : `flex-1 w-full ${containerMaxWidth} mx-auto px-5 pt-6`
+        }
+      >
+        {settings.lastTab === "plan" && <PlanStudio user={user} />}
+
+        {settings.lastTab === "home" && (
+          <HomeHub
+            user={user}
+            enableClosingQA={settings.enableClosingQA}
+            onToggleClosingQA={(enabled) =>
+              void handleUpdateSettings({ enableClosingQA: enabled })
+            }
+            onOpenPlanStudio={() => void handleSelectTab("plan")}
+            onReaderOpenChange={setHomeReaderImmersed}
+          />
+        )}
+
+        {settings.lastTab === "feed" && (
+          <FeedStream
+            user={user}
+            onOpenPlanStudio={() => void handleSelectTab("plan")}
+          />
+        )}
+      </main>
+
+      <PreferencesDrawer
+        open={prefsOpen}
+        onClose={() => setPrefsOpen(false)}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        user={user}
+        onLogout={handleLogout}
+      />
+
+      <BottomNavBar
+        activeTab={settings.lastTab}
+        onSelectTab={handleSelectTab}
+        visible={navVisible}
+      />
+    </div>
+  );
+}
+</file>
+
+<file path="tests/feed-stream.test.ts" action="create">
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach } from "vitest";
+import {
+  db,
+  recomputePathUnlocks,
+  type LocalConceptNode,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  buildInterleavedFeedQueue,
+  pickNextHookAfterSkip,
+} from "@/lib/feed-engine";
+
+describe("Milestone 6 — Multi-Path DAG-Safe Feed Shuffler & Skip Hook (Plan 06 TEST-1)", () => {
+  beforeEach(async () => {
+    await db.paths.clear();
+    await db.conceptNodes.clear();
+    await db.episodes.clear();
+  });
+
+  it("UC-1 & EC-1: interleaves Active Paths round-robin, excludes Paused Paths, and never leaks locked child nodes", () => {
+    const paths: LocalPath[] = [
+      {
+        id: "path-ml",
+        userId: "u1",
+        title: "Machine Learning",
+        targetOutcome: "Transformers",
+        baselineGk: [],
+        isPaused: false,
+        updatedAt: "2026-12-12T22:00:00.000Z",
+      },
+      {
+        id: "path-psych",
+        userId: "u1",
+        title: "Behavioral Psychology",
+        targetOutcome: "Habit Loops",
+        baselineGk: [],
+        isPaused: false,
+        updatedAt: "2026-12-12T21:00:00.000Z",
+      },
+      {
+        id: "path-bio",
+        userId: "u1",
+        title: "Biotechnology",
+        targetOutcome: "CRISPR",
+        baselineGk: [],
+        isPaused: true, // Paused! Must NEVER appear in Feed
+        updatedAt: "2026-12-12T23:00:00.000Z",
+      },
+    ];
+
+    const now = "2026-12-12T22:00:00.000Z";
+    const nodes: LocalConceptNode[] = [
+      {
+        id: "ml-1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "path-ml",
+        microTitle: "ML Root 1",
+        coreConcept: "C1",
+        intrigueQuestion: "ML Hook 1?",
+        prerequisites: [],
+        status: "unlocked",
+        hasContent: true,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "ml-2",
+        nodeKey: "ep_02",
+        userId: "u1",
+        pathId: "path-ml",
+        microTitle: "ML Root 2",
+        coreConcept: "C2",
+        intrigueQuestion: "ML Hook 2?",
+        prerequisites: [],
+        status: "unlocked",
+        hasContent: true,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "ml-locked-child",
+        nodeKey: "ep_03",
+        userId: "u1",
+        pathId: "path-ml",
+        microTitle: "ML Locked Child",
+        coreConcept: "C3",
+        intrigueQuestion: "Should NEVER leak?",
+        prerequisites: ["ep_01"],
+        status: "locked",
+        hasContent: true,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "psych-1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "path-psych",
+        microTitle: "Psych Root 1",
+        coreConcept: "P1",
+        intrigueQuestion: "Psych Hook 1?",
+        prerequisites: [],
+        status: "unlocked",
+        hasContent: true,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "bio-1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "path-bio",
+        microTitle: "Paused Bio Root",
+        coreConcept: "B1",
+        intrigueQuestion: "Bio Hook?",
+        prerequisites: [],
+        status: "unlocked",
+        hasContent: true,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ];
+
+    const queue = buildInterleavedFeedQueue(paths, nodes);
+    // Round-robin interleaving: ML #1 -> Psych #1 -> ML #2 (Bio excluded; ml-locked-child excluded!)
+    expect(queue.map((q) => q.node.id)).toEqual(["ml-1", "psych-1", "ml-2"]);
+
+    // UC-2: Skipping ml-1 prefers jumping to a DIFFERENT Active Path (psych-1)
+    const skipRes = pickNextHookAfterSkip({
+      queue,
+      currentNodeId: "ml-1",
+    });
+    expect(skipRes.onlyOneAvailable).toBe(false);
+    expect(skipRes.next?.node.id).toBe("psych-1");
+  });
+
+  it("EC-2 & Dynamic DAG Injection: flags onlyOneAvailable when 1 node ready, and injects newly unlocked Ready child after parent completion", async () => {
+    const now = "2026-12-12T22:00:00.000Z";
+    const path: LocalPath = {
+      id: "p-solo",
+      userId: "u1",
+      title: "Solo Path",
+      targetOutcome: "Mastery",
+      baselineGk: [],
+      isPaused: false,
+      updatedAt: now,
+    };
+
+    const parentNode: LocalConceptNode = {
+      id: "parent-1",
+      nodeKey: "ep_01",
+      userId: "u1",
+      pathId: "p-solo",
+      microTitle: "Parent Chapter",
+      coreConcept: "Foundation",
+      intrigueQuestion: "Parent Hook?",
+      prerequisites: [],
+      status: "unlocked",
+      hasContent: true,
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    };
+
+    const childNode: LocalConceptNode = {
+      id: "child-1",
+      nodeKey: "ep_02",
+      userId: "u1",
+      pathId: "p-solo",
+      microTitle: "Child Chapter",
+      coreConcept: "Advanced",
+      intrigueQuestion: "Child Hook?",
+      prerequisites: ["ep_01"],
+      status: "locked",
+      hasContent: true,
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    };
+
+    await db.paths.add(path);
+    await db.conceptNodes.bulkAdd([parentNode, childNode]);
+
+    const initialNodes = await db.conceptNodes.toArray();
+    const queueBefore = buildInterleavedFeedQueue([path], initialNodes);
+    expect(queueBefore.map((q) => q.node.id)).toEqual(["parent-1"]);
+
+    // EC-2: Only 1 ready chapter -> onlyOneAvailable = true
+    const skipSolo = pickNextHookAfterSkip({
+      queue: queueBefore,
+      currentNodeId: "parent-1",
+    });
+    expect(skipSolo.onlyOneAvailable).toBe(true);
+
+    // Complete parent-1 -> recomputePathUnlocks dynamically unlocks child-1 into Feed!
+    await db.conceptNodes.update("parent-1", { status: "completed" });
+    await recomputePathUnlocks("p-solo");
+
+    const updatedNodes = await db.conceptNodes.toArray();
+    const queueAfter = buildInterleavedFeedQueue([path], updatedNodes);
+    expect(queueAfter.map((q) => q.node.id)).toEqual(["child-1"]);
+  });
+});
+</file>
+
+<command cwd="." reason="TEST-1: Run complete Vitest suite across all 6 Milestones">
+npm test
+</command>
+
+<command cwd="." reason="TEST-2: Verify zero TypeScript errors, zero ESLint errors, and clean Next.js 16 production build">
+npx tsc --noEmit && npm run lint && npm run build
+</command>
+
+<request_files>
+  <path>plans/06-feed-continuous-stream.md</path>
+</request_files>
+
+<patch_complete />

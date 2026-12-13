@@ -1,0 +1,45 @@
+{
+  "runId": "2026-12-13_13-47-23",
+  "timestamp": "2026-12-13T08:17:25.353Z",
+  "summary": "1. Fix faded/disabled \"Copy Next Prompt\" button bug in lib/llm-pipeline.ts and components/PlanStudio.tsx by upgrading pickNextNodesForBatchPrompt() with topological DAG lookahead across locked unhydrated nodes and passing hydrated prerequisite context to Stage 2 prompts.\n2. Update description.md and create sequential KodeKloud-Shorts Visual Learning milestone plans (plans/10, plans/11, plans/12) covering Pre-Concept Animated Visual Cards, Naive-vs-Engineered Toggles, Inline Sequence/Memory/Lab Visuals, Post-Concept Cheat Sheets, and Amber Visual Likes.\n3. Add regression test in tests/batch-picker-topological.test.ts verifying topological batch lookahead after ep_01 hydration.",
+  "entries": [
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/PlanStudio.tsx"
+    },
+    {
+      "path": "description.md",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/description.md"
+    },
+    {
+      "path": "plans/10-visual-dsl-schema-prompts-and-parser.md",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "plans/11-kodekloud-svg-animation-and-simulators.md",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "plans/12-visual-card-deck-feed-and-likes.md",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "tests/batch-picker-topological.test.ts",
+      "action": "create",
+      "existedBefore": false
+    }
+  ]
+}

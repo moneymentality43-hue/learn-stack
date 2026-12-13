@@ -1,0 +1,8 @@
+Command   : npm install
+CWD       : .
+Reason    : Install Prisma v6, Supabase SSR, Dexie, React Flow, Dagre, and Lucide dependencies
+Status    : skipped
+Exit Code : null
+Timed Out : false
+Duration  : 0 ms
+------------------------------------------------------------

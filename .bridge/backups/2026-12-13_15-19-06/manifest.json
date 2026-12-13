@@ -1,0 +1,13 @@
+{
+  "runId": "2026-12-13_15-19-06",
+  "timestamp": "2026-12-13T09:49:09.276Z",
+  "summary": "Fix expected sequential paragraphIndex array assertion in tests/visual-dsl-and-parser.test.ts using Array.of(0, 1, 2) and run full V3 verification (Vitest, TypeScript, ESLint, and Next.js 16.5 production build).",
+  "entries": [
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-dsl-and-parser.test.ts"
+    }
+  ]
+}

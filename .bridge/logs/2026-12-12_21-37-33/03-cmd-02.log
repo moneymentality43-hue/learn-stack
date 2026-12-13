@@ -1,0 +1,16 @@
+Command   : node -e "process.env.DATABASE_URL ||= 'postgresql://postgres:pass@localhost:6543/postgres?pgbouncer=true'; process.env.DIRECT_URL ||= 'postgresql://postgres:pass@localhost:5432/postgres'; require('child_process').execSync('npx prisma generate', { stdio: 'inherit' })"
+CWD       : .
+Reason    : Generate Prisma TypeScript client cross-platform without requiring .env on disk yet
+Status    : executed
+Exit Code : 0
+Timed Out : false
+Duration  : 2316 ms
+------------------------------------------------------------
+Prisma schema loaded from prisma\schema.prisma
+
+✔ Generated Prisma Client (v6.19.3) to .\node_modules\@prisma\client in 252ms
+
+Start by importing your Prisma Client (See: https://pris.ly/d/importing-client)
+
+Tip: Want to turn off tips and other hints? https://pris.ly/tip-4-nohints
+

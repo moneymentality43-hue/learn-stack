@@ -1,0 +1,2757 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Fix all 6 repository audit issues:
+1. Guard /api/sync child mutations against deleted parent Paths/Nodes (preventing P2003 500 outbox deadlocks) and add snapshotIds delta pruning + authoritative Mark Unread sync across devices in lib/prisma-sync-store.ts and lib/sync-client.ts.
+2. Re-lock untouched dependent child nodes in recomputePathUnlocks() (lib/db.ts) when a parent prerequisite is marked Unread.
+3. Scope SVG arrowhead marker IDs via useId() in ArchitectureFlowPlayer.tsx so multiple diagrams on Stage 2 never collide.
+4. Replace 700 lines of dead V1 TranceReader code with a clean **bold** + `inline code` chip formatter, fix Stage 3 "Swipe Left <-" hints, and remove the dead V1 Q&A toggle from PreferencesDrawer.tsx.
+5. Add automated regression suite in tests/repo-audit-hardening.test.ts.
+</summary>
+
+<file path="lib/db.ts" action="update">
+import Dexie, { type EntityTable } from "dexie";
+
+export type LocalNodeStatus =
+  | "locked"
+  | "unlocked"
+  | "in_progress"
+  | "completed"
+  | "skipped";
+
+export type CardStage = "hook" | "content" | "questions";
+
+export interface LocalPath {
+  id: string;
+  userId: string;
+  title: string;
+  targetOutcome: string;
+  baselineGk: string[];
+  isPaused: boolean;
+  lastActiveNodeId?: string | null;
+  updatedAt: string;
+}
+
+export interface LocalConceptNode {
+  id: string;
+  nodeKey: string;
+  userId: string;
+  pathId: string;
+  microTitle: string;
+  coreConcept: string;
+  intrigueQuestion: string;
+  prerequisites: string[];
+  status: LocalNodeStatus;
+  hasContent: boolean;
+  currentStage?: CardStage;
+  currentQuestionIndex?: number;
+  lastParagraphIndex: number;
+  updatedAt: string;
+}
+
+export interface ClosingCheck {
+  question: string;
+  options: string[];
+  correctIndex: number;
+}
+
+export interface AbMisconceptionQuestion {
+  id: string;
+  type: "ab_misconception";
+  prompt: string;
+  optionA: string;
+  rationaleA: string;
+  optionB: string;
+  rationaleB: string;
+  correctOption: "A" | "B";
+}
+
+export interface ComplexApplicationQuestion {
+  id: string;
+  type: "complex_application";
+  prompt: string;
+  keyConsiderations?: string | null;
+}
+
+export type Stage3Question =
+  | AbMisconceptionQuestion
+  | ComplexApplicationQuestion;
+
+export interface LocalEpisode {
+  nodeId: string;
+  userId: string;
+  pathId: string;
+  gkNotes: string[];
+  bodyMarkdown: string;
+  twistType?: string | null;
+  twistCallout?: string | null;
+  closingCheck?: ClosingCheck | null;
+  questions?: Stage3Question[];
+  wordCount: number;
+  updatedAt: string;
+}
+
+export interface LocalQuestionResponse {
+  id: string;
+  userId: string;
+  pathId: string;
+  nodeId: string;
+  questionId: string;
+  questionType: "ab_misconception" | "complex_application";
+  selectedOption?: "A" | "B" | null;
+  answerText?: string | null;
+  isCompleted: boolean;
+  updatedAt: string;
+}
+
+export type LikedTargetType =
+  | "hook_question"
+  | "content_section"
+  | "expert_insight"
+  | "stage3_question"
+  | "visual_diagram";
+
+export interface LocalLikedItem {
+  id: string;
+  userId: string;
+  pathId: string;
+  nodeId: string;
+  blockKey: string;
+  targetType: LikedTargetType;
+  pathTitle: string;
+  nodeTitle: string;
+  sectionHeading?: string | null;
+  contentText: string;
+  likedAt: string;
+  updatedAt: string;
+}
+
+export interface ReaderSettings {
+  id: string;
+  theme: "system" | "parchment" | "midnight";
+  fontFamily: "literata" | "merriweather" | "inter" | "atkinson";
+  enableClosingQA: boolean;
+  lastTab: "plan" | "home" | "feed";
+  lastSyncAt?: string | null;
+}
+
+export type SyncEntityType = "path" | "node" | "episode" | "response" | "like";
+
+export interface SyncOutboxItem {
+  id: string;
+  entityType: SyncEntityType;
+  entityId: string;
+  action: "upsert" | "delete";
+  resetStatus?: boolean;
+  payload?:
+    | LocalPath
+    | LocalConceptNode
+    | LocalEpisode
+    | LocalQuestionResponse
+    | LocalLikedItem;
+  updatedAt: string;
+}
+
+class ScrollLearnDB extends Dexie {
+  paths!: EntityTable<LocalPath, "id">;
+  conceptNodes!: EntityTable<LocalConceptNode, "id">;
+  episodes!: EntityTable<LocalEpisode, "nodeId">;
+  questionResponses!: EntityTable<LocalQuestionResponse, "id">;
+  likedItems!: EntityTable<LocalLikedItem, "id">;
+  settings!: EntityTable<ReaderSettings, "id">;
+  outbox!: EntityTable<SyncOutboxItem, "id">;
+
+  constructor() {
+    super("ScrollLearnDB");
+    this.version(1).stores({
+      paths: "id, userId, isPaused, updatedAt",
+      conceptNodes:
+        "id, &[pathId+nodeKey], pathId, status, hasContent, [pathId+status]",
+      episodes: "nodeId, pathId, updatedAt",
+      settings: "id",
+    });
+    this.version(2).stores({
+      paths: "id, userId, isPaused, updatedAt",
+      conceptNodes:
+        "id, &[pathId+nodeKey], pathId, status, hasContent, [pathId+status]",
+      episodes: "nodeId, pathId, updatedAt",
+      settings: "id",
+      outbox: "id, entityType, entityId, updatedAt",
+    });
+    this.version(3).stores({
+      paths: "id, userId, isPaused, updatedAt",
+      conceptNodes:
+        "id, &[pathId+nodeKey], userId, pathId, status, hasContent, [pathId+status]",
+      episodes: "nodeId, userId, pathId, updatedAt",
+      settings: "id",
+      outbox: "id, entityType, entityId, updatedAt",
+    });
+    this.version(4).stores({
+      paths: "id, userId, isPaused, updatedAt",
+      conceptNodes:
+        "id, &[pathId+nodeKey], userId, pathId, status, currentStage, hasContent, [pathId+status]",
+      episodes: "nodeId, userId, pathId, updatedAt",
+      questionResponses:
+        "id, &[userId+nodeId+questionId], userId, nodeId, pathId, updatedAt",
+      likedItems:
+        "id, &[userId+nodeId+blockKey], userId, pathId, nodeId, likedAt, [userId+likedAt]",
+      settings: "id",
+      outbox: "id, entityType, entityId, updatedAt",
+    });
+  }
+}
+
+export const db = new ScrollLearnDB();
+
+export function getNodeStage(
+  node: Pick<LocalConceptNode, "currentStage">
+): CardStage {
+  return node.currentStage ?? "hook";
+}
+
+export function getNodeQuestionIndex(
+  node: Pick<LocalConceptNode, "currentQuestionIndex">
+): number {
+  return typeof node.currentQuestionIndex === "number" &&
+    node.currentQuestionIndex >= 0
+    ? node.currentQuestionIndex
+    : 0;
+}
+
+export function normalizeEpisodeQuestions(
+  episode: Pick<LocalEpisode, "questions" | "closingCheck">
+): Stage3Question[] {
+  if (Array.isArray(episode.questions) && episode.questions.length > 0) {
+    return episode.questions.slice(0, 4);
+  }
+
+  if (episode.closingCheck && episode.closingCheck.options.length >= 2) {
+    const cc = episode.closingCheck;
+    const correctIdx =
+      cc.correctIndex >= 0 && cc.correctIndex < cc.options.length
+        ? cc.correctIndex
+        : 0;
+    const wrongIdx = correctIdx === 0 ? 1 : 0;
+    const isACorrect = correctIdx === 0;
+    const optA = isACorrect
+      ? (cc.options.at(correctIdx) ?? "")
+      : (cc.options.at(wrongIdx) ?? "");
+    const optB = isACorrect
+      ? (cc.options.at(wrongIdx) ?? "")
+      : (cc.options.at(correctIdx) ?? "");
+
+    return [
+      {
+        id: "q1",
+        type: "ab_misconception",
+        prompt: cc.question,
+        optionA: optA,
+        rationaleA: isACorrect
+          ? "Correct — this directly reflects the core mechanism explained in the module."
+          : "Common misconception — review how the underlying constraint operates in practice.",
+        optionB: optB,
+        rationaleB: !isACorrect
+          ? "Correct — this directly reflects the core mechanism explained in the module."
+          : "Common misconception — review how the underlying constraint operates in practice.",
+        correctOption: isACorrect ? "A" : "B",
+      },
+    ];
+  }
+
+  return [];
+}
+
+/**
+ * Recomputes DAG unlock states for a Path:
+ * 1. Unlocks any `locked` node whose prerequisites are all `completed` or `skipped`.
+ * 2. Re-locks any untouched `unlocked` child node (`hook` stage, `0` scroll) if
+ *    a prerequisite was marked Unread (`unlocked`), keeping DAG dependencies consistent.
+ */
+export async function recomputePathUnlocks(
+  pathId: string
+): Promise<LocalConceptNode[]> {
+  const nodes = await db.conceptNodes.where("pathId").equals(pathId).toArray();
+  const doneKeys = new Set(
+    nodes
+      .filter((n) => n.status === "completed" || n.status === "skipped")
+      .map((n) => n.nodeKey)
+  );
+
+  const now = new Date().toISOString();
+  const mutatedNodes: LocalConceptNode[] = [];
+
+  for (const node of nodes) {
+    const allPrereqsMet = node.prerequisites.every((reqKey) =>
+      doneKeys.has(reqKey)
+    );
+
+    if (node.status === "locked" && allPrereqsMet) {
+      mutatedNodes.push({
+        ...node,
+        status: "unlocked",
+        currentStage: node.currentStage ?? "hook",
+        currentQuestionIndex: node.currentQuestionIndex ?? 0,
+        updatedAt: now,
+      });
+    } else if (
+      node.status === "unlocked" &&
+      node.prerequisites.length > 0 &&
+      !allPrereqsMet &&
+      (node.currentStage ?? "hook") === "hook" &&
+      node.lastParagraphIndex === 0
+    ) {
+      mutatedNodes.push({
+        ...node,
+        status: "locked",
+        updatedAt: now,
+      });
+    }
+  }
+
+  if (mutatedNodes.length > 0) {
+    await db.conceptNodes.bulkPut(mutatedNodes);
+  }
+
+  return mutatedNodes;
+}
+</file>
+
+<file path="lib/prisma-sync-store.ts" action="update">
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import type {
+  CardStage,
+  ClosingCheck,
+  LikedTargetType,
+  LocalConceptNode,
+  LocalEpisode,
+  LocalLikedItem,
+  LocalNodeStatus,
+  LocalPath,
+  LocalQuestionResponse,
+  Stage3Question,
+  SyncOutboxItem,
+} from "@/lib/db";
+import {
+  mergeConceptNodeRecord,
+  mergeEpisodeRecord,
+  mergeLikedItemRecord,
+  mergePathRecord,
+  mergeQuestionResponseRecord,
+} from "@/lib/sync-merge";
+
+export interface SyncSnapshotIds {
+  pathIds: string[];
+  episodeNodeIds: string[];
+  responseIds: string[];
+  likeIds: string[];
+}
+
+export interface SyncDeltaResult {
+  serverTime: string;
+  paths: LocalPath[];
+  nodes: LocalConceptNode[];
+  episodes: LocalEpisode[];
+  responses: LocalQuestionResponse[];
+  likes: LocalLikedItem[];
+  snapshotIds?: SyncSnapshotIds;
+}
+
+export interface SyncStore {
+  pullDelta(userId: string, sinceIso?: string | null): Promise<SyncDeltaResult>;
+  applyMutations(userId: string, mutations: SyncOutboxItem[]): Promise<void>;
+}
+
+function toStringArray(jsonVal: unknown): string[] {
+  if (!Array.isArray(jsonVal)) return [];
+  return jsonVal.filter((item): item is string => typeof item === "string");
+}
+
+function toClosingCheck(jsonVal: unknown): ClosingCheck | null {
+  if (!jsonVal || typeof jsonVal !== "object") return null;
+  const obj = jsonVal as Record<string, unknown>;
+  if (
+    typeof obj.question === "string" &&
+    Array.isArray(obj.options) &&
+    typeof obj.correctIndex === "number"
+  ) {
+    return {
+      question: obj.question,
+      options: obj.options.filter((o): o is string => typeof o === "string"),
+      correctIndex: obj.correctIndex,
+    };
+  }
+  return null;
+}
+
+function toStage3Questions(jsonVal: unknown): Stage3Question[] {
+  if (!Array.isArray(jsonVal)) return [];
+  const list: Stage3Question[] = [];
+
+  for (const item of jsonVal) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (
+      obj.type === "ab_misconception" &&
+      typeof obj.id === "string" &&
+      typeof obj.prompt === "string" &&
+      typeof obj.optionA === "string" &&
+      typeof obj.rationaleA === "string" &&
+      typeof obj.optionB === "string" &&
+      typeof obj.rationaleB === "string" &&
+      (obj.correctOption === "A" || obj.correctOption === "B")
+    ) {
+      list.push({
+        id: obj.id,
+        type: "ab_misconception",
+        prompt: obj.prompt,
+        optionA: obj.optionA,
+        rationaleA: obj.rationaleA,
+        optionB: obj.optionB,
+        rationaleB: obj.rationaleB,
+        correctOption: obj.correctOption,
+      });
+    } else if (
+      obj.type === "complex_application" &&
+      typeof obj.id === "string" &&
+      typeof obj.prompt === "string"
+    ) {
+      list.push({
+        id: obj.id,
+        type: "complex_application",
+        prompt: obj.prompt,
+        keyConsiderations:
+          typeof obj.keyConsiderations === "string"
+            ? obj.keyConsiderations
+            : null,
+      });
+    }
+  }
+
+  return list.slice(0, 4);
+}
+
+function toPrismaClosingCheckJson(
+  check: ClosingCheck | null | undefined
+): Prisma.InputJsonValue | typeof Prisma.JsonNull {
+  if (!check) {
+    return Prisma.JsonNull;
+  }
+  return {
+    question: check.question,
+    options: check.options,
+    correctIndex: check.correctIndex,
+  };
+}
+
+function toPrismaQuestionsJson(
+  questions: Stage3Question[] | undefined
+): Prisma.InputJsonValue {
+  if (!Array.isArray(questions)) return [];
+  return questions.slice(0, 4).map((q) => {
+    if (q.type === "ab_misconception") {
+      return {
+        id: q.id,
+        type: q.type,
+        prompt: q.prompt,
+        optionA: q.optionA,
+        rationaleA: q.rationaleA,
+        optionB: q.optionB,
+        rationaleB: q.rationaleB,
+        correctOption: q.correctOption,
+      };
+    }
+    return {
+      id: q.id,
+      type: q.type,
+      prompt: q.prompt,
+      keyConsiderations: q.keyConsiderations ?? null,
+    };
+  });
+}
+
+function isIgnorableOrphanPrismaError(err: unknown): boolean {
+  if (!err || typeof err !== "object" || !("code" in err)) return false;
+  const code = (err as { code?: string }).code;
+  // P2003 = FK constraint failed (parent deleted); P2025 = Record not found
+  return code === "P2003" || code === "P2025";
+}
+
+export const prismaSyncStore: SyncStore = {
+  async pullDelta(userId, sinceIso) {
+    const serverTime = new Date().toISOString();
+    const sinceDate =
+      sinceIso && !Number.isNaN(Date.parse(sinceIso))
+        ? new Date(sinceIso)
+        : undefined;
+
+    const dateFilter = sinceDate ? { gt: sinceDate } : undefined;
+
+    const [
+      dbPaths,
+      dbNodes,
+      dbEpisodes,
+      dbResponses,
+      dbLikes,
+      allPaths,
+      allEpisodes,
+      allResponses,
+      allLikes,
+    ] = await Promise.all([
+      prisma.path.findMany({
+        where: { userId, ...(dateFilter ? { updatedAt: dateFilter } : {}) },
+      }),
+      prisma.conceptNode.findMany({
+        where: { userId, ...(dateFilter ? { updatedAt: dateFilter } : {}) },
+      }),
+      prisma.episode.findMany({
+        where: { userId, ...(dateFilter ? { updatedAt: dateFilter } : {}) },
+      }),
+      prisma.questionResponse.findMany({
+        where: { userId, ...(dateFilter ? { updatedAt: dateFilter } : {}) },
+      }),
+      prisma.likedItem.findMany({
+        where: { userId, ...(dateFilter ? { updatedAt: dateFilter } : {}) },
+      }),
+      prisma.path.findMany({ where: { userId }, select: { id: true } }),
+      prisma.episode.findMany({ where: { userId }, select: { nodeId: true } }),
+      prisma.questionResponse.findMany({
+        where: { userId },
+        select: { id: true },
+      }),
+      prisma.likedItem.findMany({ where: { userId }, select: { id: true } }),
+    ]);
+
+    return {
+      serverTime,
+      paths: dbPaths.map((p) => ({
+        id: p.id,
+        userId: p.userId,
+        title: p.title,
+        targetOutcome: p.targetOutcome,
+        baselineGk: toStringArray(p.baselineGk),
+        isPaused: p.isPaused,
+        lastActiveNodeId: p.lastActiveNodeId,
+        updatedAt: p.updatedAt.toISOString(),
+      })),
+      nodes: dbNodes.map((n) => ({
+        id: n.id,
+        nodeKey: n.nodeKey,
+        userId: n.userId,
+        pathId: n.pathId,
+        microTitle: n.microTitle,
+        coreConcept: n.coreConcept,
+        intrigueQuestion: n.intrigueQuestion,
+        prerequisites: toStringArray(n.prerequisites),
+        status: n.status as LocalNodeStatus,
+        hasContent: n.hasContent,
+        currentStage: n.currentStage as CardStage,
+        currentQuestionIndex: n.currentQuestionIndex,
+        lastParagraphIndex: n.lastParagraphIndex,
+        updatedAt: n.updatedAt.toISOString(),
+      })),
+      episodes: dbEpisodes.map((ep) => ({
+        nodeId: ep.nodeId,
+        userId: ep.userId,
+        pathId: ep.pathId,
+        gkNotes: toStringArray(ep.gkNotes),
+        bodyMarkdown: ep.bodyMarkdown,
+        twistType: ep.twistType,
+        twistCallout: ep.twistCallout,
+        closingCheck: toClosingCheck(ep.closingCheck),
+        questions: toStage3Questions(ep.questions),
+        wordCount: ep.wordCount,
+        updatedAt: ep.updatedAt.toISOString(),
+      })),
+      responses: dbResponses.map((r) => ({
+        id: r.id,
+        userId: r.userId,
+        pathId: r.pathId,
+        nodeId: r.nodeId,
+        questionId: r.questionId,
+        questionType:
+          r.questionType === "complex_application"
+            ? "complex_application"
+            : "ab_misconception",
+        selectedOption:
+          r.selectedOption === "A" || r.selectedOption === "B"
+            ? r.selectedOption
+            : null,
+        answerText: r.answerText,
+        isCompleted: r.isCompleted,
+        updatedAt: r.updatedAt.toISOString(),
+      })),
+      likes: dbLikes.map((l) => ({
+        id: l.id,
+        userId: l.userId,
+        pathId: l.pathId,
+        nodeId: l.nodeId,
+        blockKey: l.blockKey,
+        targetType: l.targetType as LikedTargetType,
+        pathTitle: l.pathTitle,
+        nodeTitle: l.nodeTitle,
+        sectionHeading: l.sectionHeading,
+        contentText: l.contentText,
+        likedAt: l.likedAt.toISOString(),
+        updatedAt: l.updatedAt.toISOString(),
+      })),
+      snapshotIds: {
+        pathIds: allPaths.map((p) => p.id),
+        episodeNodeIds: allEpisodes.map((e) => e.nodeId),
+        responseIds: allResponses.map((r) => r.id),
+        likeIds: allLikes.map((l) => l.id),
+      },
+    };
+  },
+
+  async applyMutations(userId, mutations) {
+    const orderRank = { path: 0, node: 1, episode: 2, response: 3, like: 4 };
+    const sorted = [...mutations].sort(
+      (a, b) => orderRank[a.entityType] - orderRank[b.entityType]
+    );
+
+    const deletedPathIds = new Set(
+      sorted
+        .filter((m) => m.entityType === "path" && m.action === "delete")
+        .map((m) => m.entityId)
+    );
+
+    for (const item of sorted) {
+      try {
+        if (item.entityType === "path") {
+          if (item.action === "delete") {
+            await prisma.path.deleteMany({
+              where: { id: item.entityId, userId },
+            });
+            continue;
+          }
+          const incoming = item.payload as LocalPath | undefined;
+          if (!incoming) continue;
+
+          const existingRow = await prisma.path.findUnique({
+            where: { id: incoming.id },
+          });
+          if (existingRow && existingRow.userId !== userId) {
+            continue;
+          }
+
+          const merged = mergePathRecord(
+            existingRow
+              ? {
+                  id: existingRow.id,
+                  userId: existingRow.userId,
+                  title: existingRow.title,
+                  targetOutcome: existingRow.targetOutcome,
+                  baselineGk: toStringArray(existingRow.baselineGk),
+                  isPaused: existingRow.isPaused,
+                  lastActiveNodeId: existingRow.lastActiveNodeId,
+                  updatedAt: existingRow.updatedAt.toISOString(),
+                }
+              : null,
+            { ...incoming, userId }
+          );
+
+          await prisma.path.upsert({
+            where: { id: merged.id },
+            create: {
+              id: merged.id,
+              userId,
+              title: merged.title,
+              targetOutcome: merged.targetOutcome,
+              baselineGk: merged.baselineGk,
+              isPaused: merged.isPaused,
+              lastActiveNodeId: merged.lastActiveNodeId ?? null,
+            },
+            update: {
+              title: merged.title,
+              targetOutcome: merged.targetOutcome,
+              baselineGk: merged.baselineGk,
+              isPaused: merged.isPaused,
+              lastActiveNodeId: merged.lastActiveNodeId ?? null,
+            },
+          });
+        } else if (item.entityType === "node") {
+          if (item.action === "delete") {
+            await prisma.conceptNode.deleteMany({
+              where: { id: item.entityId, userId },
+            });
+            continue;
+          }
+          const incoming = item.payload as LocalConceptNode | undefined;
+          if (!incoming || deletedPathIds.has(incoming.pathId)) continue;
+
+          const existingRow = await prisma.conceptNode.findUnique({
+            where: { id: incoming.id },
+          });
+          if (existingRow && existingRow.userId !== userId) {
+            continue;
+          }
+
+          const merged = mergeConceptNodeRecord(
+            existingRow
+              ? {
+                  id: existingRow.id,
+                  nodeKey: existingRow.nodeKey,
+                  userId: existingRow.userId,
+                  pathId: existingRow.pathId,
+                  microTitle: existingRow.microTitle,
+                  coreConcept: existingRow.coreConcept,
+                  intrigueQuestion: existingRow.intrigueQuestion,
+                  prerequisites: toStringArray(existingRow.prerequisites),
+                  status: existingRow.status as LocalNodeStatus,
+                  hasContent: existingRow.hasContent,
+                  currentStage: existingRow.currentStage as CardStage,
+                  currentQuestionIndex: existingRow.currentQuestionIndex,
+                  lastParagraphIndex: existingRow.lastParagraphIndex,
+                  updatedAt: existingRow.updatedAt.toISOString(),
+                }
+              : null,
+            { ...incoming, userId },
+            { resetStatus: item.resetStatus }
+          );
+
+          await prisma.conceptNode.upsert({
+            where: { id: merged.id },
+            create: {
+              id: merged.id,
+              nodeKey: merged.nodeKey,
+              userId,
+              pathId: merged.pathId,
+              microTitle: merged.microTitle,
+              coreConcept: merged.coreConcept,
+              intrigueQuestion: merged.intrigueQuestion,
+              prerequisites: merged.prerequisites,
+              status: merged.status,
+              hasContent: merged.hasContent,
+              currentStage: merged.currentStage ?? "hook",
+              currentQuestionIndex: merged.currentQuestionIndex ?? 0,
+              lastParagraphIndex: merged.lastParagraphIndex,
+            },
+            update: {
+              microTitle: merged.microTitle,
+              coreConcept: merged.coreConcept,
+              intrigueQuestion: merged.intrigueQuestion,
+              prerequisites: merged.prerequisites,
+              status: merged.status,
+              hasContent: merged.hasContent,
+              currentStage: merged.currentStage ?? "hook",
+              currentQuestionIndex: merged.currentQuestionIndex ?? 0,
+              lastParagraphIndex: merged.lastParagraphIndex,
+            },
+          });
+        } else if (item.entityType === "episode") {
+          if (item.action === "delete") {
+            await prisma.episode.deleteMany({
+              where: { nodeId: item.entityId, userId },
+            });
+            continue;
+          }
+          const incoming = item.payload as LocalEpisode | undefined;
+          if (!incoming || deletedPathIds.has(incoming.pathId)) continue;
+
+          const existingRow = await prisma.episode.findUnique({
+            where: { nodeId: incoming.nodeId },
+          });
+          if (existingRow && existingRow.userId !== userId) {
+            continue;
+          }
+
+          const merged = mergeEpisodeRecord(
+            existingRow
+              ? {
+                  nodeId: existingRow.nodeId,
+                  userId: existingRow.userId,
+                  pathId: existingRow.pathId,
+                  gkNotes: toStringArray(existingRow.gkNotes),
+                  bodyMarkdown: existingRow.bodyMarkdown,
+                  twistType: existingRow.twistType,
+                  twistCallout: existingRow.twistCallout,
+                  closingCheck: toClosingCheck(existingRow.closingCheck),
+                  questions: toStage3Questions(existingRow.questions),
+                  wordCount: existingRow.wordCount,
+                  updatedAt: existingRow.updatedAt.toISOString(),
+                }
+              : null,
+            { ...incoming, userId }
+          );
+
+          const prismaCheckJson = toPrismaClosingCheckJson(merged.closingCheck);
+          const prismaQuestionsJson = toPrismaQuestionsJson(merged.questions);
+
+          await prisma.episode.upsert({
+            where: { nodeId: merged.nodeId },
+            create: {
+              nodeId: merged.nodeId,
+              userId,
+              pathId: merged.pathId,
+              gkNotes: merged.gkNotes,
+              bodyMarkdown: merged.bodyMarkdown,
+              twistType: merged.twistType ?? null,
+              twistCallout: merged.twistCallout ?? null,
+              closingCheck: prismaCheckJson,
+              questions: prismaQuestionsJson,
+              wordCount: merged.wordCount,
+            },
+            update: {
+              gkNotes: merged.gkNotes,
+              bodyMarkdown: merged.bodyMarkdown,
+              twistType: merged.twistType ?? null,
+              twistCallout: merged.twistCallout ?? null,
+              closingCheck: prismaCheckJson,
+              questions: prismaQuestionsJson,
+              wordCount: merged.wordCount,
+            },
+          });
+        } else if (item.entityType === "response") {
+          if (item.action === "delete") {
+            await prisma.questionResponse.deleteMany({
+              where: { id: item.entityId, userId },
+            });
+            continue;
+          }
+          const incoming = item.payload as LocalQuestionResponse | undefined;
+          if (!incoming || deletedPathIds.has(incoming.pathId)) continue;
+
+          const existingRow = await prisma.questionResponse.findUnique({
+            where: {
+              userId_nodeId_questionId: {
+                userId,
+                nodeId: incoming.nodeId,
+                questionId: incoming.questionId,
+              },
+            },
+          });
+
+          const merged = mergeQuestionResponseRecord(
+            existingRow
+              ? {
+                  id: existingRow.id,
+                  userId: existingRow.userId,
+                  pathId: existingRow.pathId,
+                  nodeId: existingRow.nodeId,
+                  questionId: existingRow.questionId,
+                  questionType:
+                    existingRow.questionType === "complex_application"
+                      ? "complex_application"
+                      : "ab_misconception",
+                  selectedOption:
+                    existingRow.selectedOption === "A" ||
+                    existingRow.selectedOption === "B"
+                      ? existingRow.selectedOption
+                      : null,
+                  answerText: existingRow.answerText,
+                  isCompleted: existingRow.isCompleted,
+                  updatedAt: existingRow.updatedAt.toISOString(),
+                }
+              : null,
+            { ...incoming, userId }
+          );
+
+          await prisma.questionResponse.upsert({
+            where: {
+              userId_nodeId_questionId: {
+                userId,
+                nodeId: merged.nodeId,
+                questionId: merged.questionId,
+              },
+            },
+            create: {
+              id: merged.id,
+              userId,
+              pathId: merged.pathId,
+              nodeId: merged.nodeId,
+              questionId: merged.questionId,
+              questionType: merged.questionType,
+              selectedOption: merged.selectedOption ?? null,
+              answerText: merged.answerText ?? null,
+              isCompleted: merged.isCompleted,
+            },
+            update: {
+              questionType: merged.questionType,
+              selectedOption: merged.selectedOption ?? null,
+              answerText: merged.answerText ?? null,
+              isCompleted: merged.isCompleted,
+            },
+          });
+        } else if (item.entityType === "like") {
+          if (item.action === "delete") {
+            await prisma.likedItem.deleteMany({
+              where: { id: item.entityId, userId },
+            });
+            continue;
+          }
+          const incoming = item.payload as LocalLikedItem | undefined;
+          if (!incoming || deletedPathIds.has(incoming.pathId)) continue;
+
+          const existingRow = await prisma.likedItem.findUnique({
+            where: {
+              userId_nodeId_blockKey: {
+                userId,
+                nodeId: incoming.nodeId,
+                blockKey: incoming.blockKey,
+              },
+            },
+          });
+
+          const merged = mergeLikedItemRecord(
+            existingRow
+              ? {
+                  id: existingRow.id,
+                  userId: existingRow.userId,
+                  pathId: existingRow.pathId,
+                  nodeId: existingRow.nodeId,
+                  blockKey: existingRow.blockKey,
+                  targetType: existingRow.targetType as LikedTargetType,
+                  pathTitle: existingRow.pathTitle,
+                  nodeTitle: existingRow.nodeTitle,
+                  sectionHeading: existingRow.sectionHeading,
+                  contentText: existingRow.contentText,
+                  likedAt: existingRow.likedAt.toISOString(),
+                  updatedAt: existingRow.updatedAt.toISOString(),
+                }
+              : null,
+            { ...incoming, userId }
+          );
+
+          const likedAtDate = !Number.isNaN(Date.parse(merged.likedAt))
+            ? new Date(merged.likedAt)
+            : new Date();
+
+          await prisma.likedItem.upsert({
+            where: {
+              userId_nodeId_blockKey: {
+                userId,
+                nodeId: merged.nodeId,
+                blockKey: merged.blockKey,
+              },
+            },
+            create: {
+              id: merged.id,
+              userId,
+              pathId: merged.pathId,
+              nodeId: merged.nodeId,
+              blockKey: merged.blockKey,
+              targetType: merged.targetType,
+              pathTitle: merged.pathTitle,
+              nodeTitle: merged.nodeTitle,
+              sectionHeading: merged.sectionHeading ?? null,
+              contentText: merged.contentText,
+              likedAt: likedAtDate,
+            },
+            update: {
+              targetType: merged.targetType,
+              pathTitle: merged.pathTitle,
+              nodeTitle: merged.nodeTitle,
+              sectionHeading: merged.sectionHeading ?? null,
+              contentText: merged.contentText,
+              likedAt: likedAtDate,
+            },
+          });
+        }
+      } catch (err: unknown) {
+        // Safely skip orphaned FK mutations (e.g. child upsert after parent Path was deleted)
+        if (isIgnorableOrphanPrismaError(err)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+  },
+};
+</file>
+
+<file path="lib/sync-client.ts" action="update">
+import {
+  db,
+  type LocalConceptNode,
+  type LocalEpisode,
+  type LocalPath,
+  type SyncOutboxItem,
+} from "@/lib/db";
+import {
+  mergeConceptNodeRecord,
+  mergeEpisodeRecord,
+  mergeLikedItemRecord,
+  mergePathRecord,
+  mergeQuestionResponseRecord,
+} from "@/lib/sync-merge";
+import {
+  loadOrCreateReaderSettings,
+  saveReaderSettings,
+} from "@/lib/preferences";
+import type {
+  SyncDeltaResult,
+  SyncSnapshotIds,
+} from "@/lib/prisma-sync-store";
+
+let activeFlushPromise: Promise<boolean> | null = null;
+
+/**
+ * Purges any queued child upserts belonging to a deleted Path from `db.outbox`
+ * before enqueueing the Path delete so orphaned child mutations never clog the queue.
+ */
+export async function purgeOutboxForPath(pathId: string): Promise<void> {
+  const allPending = await db.outbox.toArray();
+  const idsToPurge = allPending
+    .filter((item) => {
+      if (item.entityType === "path" && item.entityId === pathId) return true;
+      if (item.payload && "pathId" in item.payload) {
+        return item.payload.pathId === pathId;
+      }
+      return false;
+    })
+    .map((item) => item.id);
+
+  if (idsToPurge.length > 0) {
+    await db.outbox.bulkDelete(idsToPurge);
+  }
+}
+
+export async function enqueueSyncMutations(
+  items: Omit<SyncOutboxItem, "id">[],
+  autoFlush = true
+): Promise<void> {
+  for (const item of items) {
+    if (item.entityType === "path" && item.action === "delete") {
+      await purgeOutboxForPath(item.entityId);
+    }
+  }
+
+  const records: SyncOutboxItem[] = items.map((item) => ({
+    ...item,
+    id: `${item.entityType}:${item.entityId}`,
+  }));
+
+  await db.outbox.bulkPut(records);
+
+  if (
+    autoFlush &&
+    typeof navigator !== "undefined" &&
+    navigator.onLine !== false
+  ) {
+    void flushSyncOutbox();
+  }
+}
+
+export async function flushSyncOutbox(): Promise<boolean> {
+  if (activeFlushPromise) {
+    return activeFlushPromise;
+  }
+
+  activeFlushPromise = (async () => {
+    try {
+      const pending = await db.outbox.toArray();
+      if (pending.length === 0) return true;
+
+      const res = await fetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mutations: pending }),
+      });
+
+      if (!res.ok) {
+        return false;
+      }
+
+      const currentOutbox = await db.outbox.toArray();
+      const currentMap = new Map(currentOutbox.map((o) => [o.id, o]));
+      const idsToDelete: string[] = [];
+
+      for (const sent of pending) {
+        const latest = currentMap.get(sent.id);
+        if (latest && latest.updatedAt === sent.updatedAt) {
+          idsToDelete.push(sent.id);
+        }
+      }
+
+      if (idsToDelete.length > 0) {
+        await db.outbox.bulkDelete(idsToDelete);
+      }
+
+      return true;
+    } catch {
+      return false;
+    } finally {
+      activeFlushPromise = null;
+    }
+  })();
+
+  return activeFlushPromise;
+}
+
+/**
+ * Applies a server delta AND reconciles remote deletions (`snapshotIds`) and
+ * authoritative server resets (`Mark Unread` / `Clear & Re-Paste`) into Dexie.
+ */
+export async function applyPulledDeltaToLocalDB(
+  delta: SyncDeltaResult,
+  snapshotIds?: SyncSnapshotIds
+): Promise<void> {
+  const pendingOutbox = await db.outbox.toArray();
+  const pendingOutboxIds = new Set(pendingOutbox.map((o) => o.id));
+
+  await db.transaction(
+    "rw",
+    [
+      db.paths,
+      db.conceptNodes,
+      db.episodes,
+      db.questionResponses,
+      db.likedItems,
+    ],
+    async () => {
+      for (const incomingPath of delta.paths) {
+        const existing = await db.paths.get(incomingPath.id);
+        await db.paths.put(mergePathRecord(existing, incomingPath));
+      }
+
+      for (const incomingNode of delta.nodes) {
+        const existing = await db.conceptNodes.get(incomingNode.id);
+        const hasPendingLocalMutation = pendingOutboxIds.has(
+          `node:${incomingNode.id}`
+        );
+        // When there is no pending local mutation, trust authoritative server state
+        // (so Mark Unread / Clear & Re-Paste from another device applies cleanly!)
+        await db.conceptNodes.put(
+          mergeConceptNodeRecord(existing, incomingNode, {
+            resetStatus: !hasPendingLocalMutation,
+          })
+        );
+      }
+
+      for (const incomingEp of delta.episodes) {
+        const existing = await db.episodes.get(incomingEp.nodeId);
+        await db.episodes.put(mergeEpisodeRecord(existing, incomingEp));
+      }
+
+      for (const incomingResp of delta.responses ?? []) {
+        const existing = await db.questionResponses
+          .where("[userId+nodeId+questionId]")
+          .equals([
+            incomingResp.userId,
+            incomingResp.nodeId,
+            incomingResp.questionId,
+          ])
+          .first();
+        await db.questionResponses.put(
+          mergeQuestionResponseRecord(existing, incomingResp)
+        );
+      }
+
+      for (const incomingLike of delta.likes ?? []) {
+        const existing = await db.likedItems
+          .where("[userId+nodeId+blockKey]")
+          .equals([
+            incomingLike.userId,
+            incomingLike.nodeId,
+            incomingLike.blockKey,
+          ])
+          .first();
+        await db.likedItems.put(mergeLikedItemRecord(existing, incomingLike));
+      }
+
+      // Prune zombie records deleted on another device (unless awaiting local upsert)
+      if (snapshotIds) {
+        const validPaths = new Set(snapshotIds.pathIds);
+        const localPaths = await db.paths.toArray();
+        for (const lp of localPaths) {
+          if (!validPaths.has(lp.id) && !pendingOutboxIds.has(`path:${lp.id}`)) {
+            await db.likedItems.where("pathId").equals(lp.id).delete();
+            await db.questionResponses.where("pathId").equals(lp.id).delete();
+            await db.episodes.where("pathId").equals(lp.id).delete();
+            await db.conceptNodes.where("pathId").equals(lp.id).delete();
+            await db.paths.delete(lp.id);
+          }
+        }
+
+        const validEpisodes = new Set(snapshotIds.episodeNodeIds);
+        const localEps = await db.episodes.toArray();
+        for (const ep of localEps) {
+          if (
+            !validEpisodes.has(ep.nodeId) &&
+            !pendingOutboxIds.has(`episode:${ep.nodeId}`)
+          ) {
+            await db.episodes.delete(ep.nodeId);
+          }
+        }
+
+        const validResponses = new Set(snapshotIds.responseIds);
+        const localResps = await db.questionResponses.toArray();
+        for (const r of localResps) {
+          if (
+            !validResponses.has(r.id) &&
+            !pendingOutboxIds.has(`response:${r.id}`)
+          ) {
+            await db.questionResponses.delete(r.id);
+          }
+        }
+
+        const validLikes = new Set(snapshotIds.likeIds);
+        const localLikes = await db.likedItems.toArray();
+        for (const l of localLikes) {
+          if (!validLikes.has(l.id) && !pendingOutboxIds.has(`like:${l.id}`)) {
+            await db.likedItems.delete(l.id);
+          }
+        }
+      }
+    }
+  );
+}
+
+export async function pullDeltaFromServer(): Promise<boolean> {
+  try {
+    const settings = await loadOrCreateReaderSettings();
+    const localPathCount = await db.paths.count();
+    const sinceParam =
+      localPathCount > 0 && settings.lastSyncAt
+        ? `?since=${encodeURIComponent(settings.lastSyncAt)}`
+        : "";
+
+    const res = await fetch(`/api/sync${sinceParam}`, { method: "GET" });
+    if (!res.ok) return false;
+
+    const delta = (await res.json()) as SyncDeltaResult;
+    await applyPulledDeltaToLocalDB(delta, delta.snapshotIds);
+    await saveReaderSettings({ lastSyncAt: delta.serverTime });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function syncWorkspaceNow(): Promise<boolean> {
+  const pushed = await flushSyncOutbox();
+  const pulled = await pullDeltaFromServer();
+  return pushed && pulled;
+}
+
+export function createScrollProgressSyncer(options: {
+  onLocalPersist: (nodeId: string, paragraphIndex: number) => Promise<void>;
+  onCloudFlush: (nodeId: string, paragraphIndex: number) => Promise<void>;
+  localDebounceMs?: number;
+  cloudFlushMs?: number;
+}) {
+  const localMs = options.localDebounceMs ?? 500;
+  const cloudMs = options.cloudFlushMs ?? 12_000;
+
+  let latestNodeId: string | null = null;
+  let latestParagraphIndex = 0;
+  let hasUnpersistedLocal = false;
+  let hasUnflushedCloud = false;
+
+  let localTimer: ReturnType<typeof setTimeout> | null = null;
+  let cloudTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function recordScroll(nodeId: string, paragraphIndex: number) {
+    latestNodeId = nodeId;
+    latestParagraphIndex = paragraphIndex;
+    hasUnpersistedLocal = true;
+    hasUnflushedCloud = true;
+
+    if (localTimer) clearTimeout(localTimer);
+    localTimer = setTimeout(() => {
+      localTimer = null;
+      if (latestNodeId !== null && hasUnpersistedLocal) {
+        hasUnpersistedLocal = false;
+        void options.onLocalPersist(latestNodeId, latestParagraphIndex);
+      }
+    }, localMs);
+
+    if (!cloudTimer) {
+      cloudTimer = setTimeout(() => {
+        cloudTimer = null;
+        if (latestNodeId !== null && hasUnflushedCloud) {
+          hasUnflushedCloud = false;
+          void options.onCloudFlush(latestNodeId, latestParagraphIndex);
+        }
+      }, cloudMs);
+    }
+  }
+
+  async function flushImmediately() {
+    if (localTimer) {
+      clearTimeout(localTimer);
+      localTimer = null;
+    }
+    if (cloudTimer) {
+      clearTimeout(cloudTimer);
+      cloudTimer = null;
+    }
+
+    if (latestNodeId !== null && hasUnpersistedLocal) {
+      hasUnpersistedLocal = false;
+      await options.onLocalPersist(latestNodeId, latestParagraphIndex);
+    }
+    if (latestNodeId !== null && hasUnflushedCloud) {
+      hasUnflushedCloud = false;
+      await options.onCloudFlush(latestNodeId, latestParagraphIndex);
+    }
+  }
+
+  return {
+    recordScroll,
+    flushImmediately,
+  };
+}
+
+export function buildPathUpsertOutbox(
+  path: LocalPath,
+  nodes: LocalConceptNode[]
+): Omit<SyncOutboxItem, "id">[] {
+  return [
+    {
+      entityType: "path",
+      entityId: path.id,
+      action: "upsert",
+      payload: path,
+      updatedAt: path.updatedAt,
+    },
+    ...nodes.map((n) => ({
+      entityType: "node" as const,
+      entityId: n.id,
+      action: "upsert" as const,
+      payload: n,
+      updatedAt: n.updatedAt,
+    })),
+  ];
+}
+
+export function buildEpisodeBatchOutbox(
+  path: LocalPath,
+  nodes: LocalConceptNode[],
+  episodes: LocalEpisode[]
+): Omit<SyncOutboxItem, "id">[] {
+  return [
+    {
+      entityType: "path",
+      entityId: path.id,
+      action: "upsert",
+      payload: path,
+      updatedAt: path.updatedAt,
+    },
+    ...nodes.map((n) => ({
+      entityType: "node" as const,
+      entityId: n.id,
+      action: "upsert" as const,
+      payload: n,
+      updatedAt: n.updatedAt,
+    })),
+    ...episodes.map((ep) => ({
+      entityType: "episode" as const,
+      entityId: ep.nodeId,
+      action: "upsert" as const,
+      payload: ep,
+      updatedAt: ep.updatedAt,
+    })),
+  ];
+}
+</file>
+
+<file path="components/TranceReader.tsx" action="update">
+import React from "react";
+
+export interface InlineToken {
+  kind: "text" | "bold" | "code";
+  value: string;
+}
+
+/**
+ * Pure inline tokenizer supporting both `**semantic bold**` and `` `monospace code` ``
+ * chips across technical modules, GK notes, and callouts.
+ */
+export function tokenizeInlineFormatting(text: string): InlineToken[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const tokens: InlineToken[] = [];
+
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      tokens.push({ kind: "bold", value: part.slice(2, -2) });
+    } else if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      tokens.push({ kind: "code", value: part.slice(1, -1) });
+    } else {
+      tokens.push({ kind: "text", value: part });
+    }
+  }
+
+  return tokens;
+}
+
+export function renderInlineBold(text: string): React.ReactNode {
+  return tokenizeInlineFormatting(text).map((tok, idx) => {
+    if (tok.kind === "bold") {
+      return (
+        <strong key={idx} className="font-bold">
+          {tok.value}
+        </strong>
+      );
+    }
+    if (tok.kind === "code") {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 rounded-md border text-[0.88em] font-mono"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          {tok.value}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{tok.value}</React.Fragment>;
+  });
+}
+</file>
+
+<file path="components/visuals/ArchitectureFlowPlayer.tsx" action="update">
+"use client";
+
+import React, { useEffect, useId, useMemo, useState } from "react";
+import {
+  Play,
+  Pause,
+  ChevronLeft,
+  ChevronRight,
+  Monitor,
+  Server,
+  Database,
+  Cpu,
+  HardDrive,
+  Lock,
+  Network,
+  Cloud,
+  Layers,
+  Zap,
+} from "lucide-react";
+import type {
+  ArchitectureFlowSpec,
+  VisualIconKind,
+  VisualNodeState,
+} from "@/lib/visual-schema";
+import { computeFlowVisualLayout } from "@/lib/visual-layout";
+
+interface ArchitectureFlowPlayerProps {
+  spec: Omit<ArchitectureFlowSpec, "type">;
+  compact?: boolean;
+}
+
+function getIconComponent(icon?: VisualIconKind) {
+  switch (icon) {
+    case "client":
+      return Monitor;
+    case "server":
+      return Server;
+    case "db":
+      return Database;
+    case "cache":
+      return Zap;
+    case "queue":
+      return Layers;
+    case "cpu":
+    case "gpu":
+      return Cpu;
+    case "disk":
+      return HardDrive;
+    case "lock":
+      return Lock;
+    case "network":
+      return Network;
+    case "cloud":
+      return Cloud;
+    default:
+      return Server;
+  }
+}
+
+function getNodeColors(state: VisualNodeState, isActive: boolean): {
+  stroke: string;
+  fill: string;
+  badgeBg: string;
+} {
+  if (state === "failed") {
+    return {
+      stroke: "#EF4444",
+      fill: "color-mix(in srgb, #EF4444 14%, var(--bg-canvas))",
+      badgeBg: "#EF4444",
+    };
+  }
+  if (state === "bottleneck") {
+    return {
+      stroke: "#F59E0B",
+      fill: "color-mix(in srgb, #F59E0B 14%, var(--bg-canvas))",
+      badgeBg: "#F59E0B",
+    };
+  }
+  if (state === "healthy") {
+    return {
+      stroke: "var(--accent-mastery)",
+      fill: "color-mix(in srgb, var(--accent-mastery) 13%, var(--bg-canvas))",
+      badgeBg: "var(--accent-mastery)",
+    };
+  }
+  if (state === "active" || isActive) {
+    return {
+      stroke: "var(--accent-curiosity)",
+      fill: "color-mix(in srgb, var(--accent-curiosity) 12%, var(--bg-canvas))",
+      badgeBg: "var(--accent-curiosity)",
+    };
+  }
+  return {
+    stroke: "var(--border-subtle)",
+    fill: "var(--bg-canvas)",
+    badgeBg: "var(--text-muted)",
+  };
+}
+
+function getPacketHex(color?: "curiosity" | "mastery" | "danger"): string {
+  if (color === "danger") return "#EF4444";
+  if (color === "mastery") return "#10B981";
+  return "#F59E0B";
+}
+
+export function ArchitectureFlowPlayer({
+  spec,
+  compact = false,
+}: ArchitectureFlowPlayerProps) {
+  const rawId = useId();
+  const markerScope = useMemo(
+    () => rawId.replace(/[^a-zA-Z0-9_-]/g, ""),
+    [rawId]
+  );
+  const mutedMarkerId = `kk-arrow-muted-${markerScope}`;
+  const activeMarkerId = `kk-arrow-active-${markerScope}`;
+
+  const [frameIndex, setFrameIndex] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [isNarrow, setIsNarrow] = useState(false);
+
+  useEffect(() => {
+    function updateWidth() {
+      setIsNarrow(window.innerWidth < 640);
+    }
+    updateWidth();
+    window.addEventListener("resize", updateWidth);
+    return () => window.removeEventListener("resize", updateWidth);
+  }, []);
+
+  const totalFrames = spec.frames.length;
+  const safeIndex = Math.min(frameIndex, Math.max(0, totalFrames - 1));
+  const currentFrame = spec.frames.at(safeIndex) ?? spec.frames.at(0)!;
+
+  useEffect(() => {
+    if (!playing || totalFrames <= 1) return;
+    const timer = setInterval(() => {
+      setFrameIndex((prev) => (prev + 1) % totalFrames);
+    }, 3200);
+    return () => clearInterval(timer);
+  }, [playing, totalFrames]);
+
+  const layout = useMemo(
+    () =>
+      computeFlowVisualLayout({
+        nodes: spec.nodes,
+        edges: spec.edges,
+        zones: spec.zones,
+        direction: isNarrow ? "TB" : "LR",
+      }),
+    [spec.nodes, spec.edges, spec.zones, isNarrow]
+  );
+
+  const edgePathMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const pe of layout.edges) {
+      map.set(`${pe.edge.from}->${pe.edge.to}`, pe.pathD);
+    }
+    return map;
+  }, [layout.edges]);
+
+  const activeSet = useMemo(
+    () => new Set(currentFrame.activeNodes),
+    [currentFrame.activeNodes]
+  );
+
+  const activePacketKeys = useMemo(
+    () =>
+      new Set(
+        (currentFrame.packets ?? []).map((p) => `${p.from}->${p.to}`)
+      ),
+    [currentFrame.packets]
+  );
+
+  return (
+    <div className="space-y-3" data-no-card-swipe="true">
+      <div
+        className="w-full overflow-x-auto rounded-2xl border p-2"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <svg
+          viewBox={`0 0 ${layout.width} ${layout.height}`}
+          className="w-full h-auto block mx-auto"
+          style={{
+            maxHeight: compact ? "320px" : "460px",
+            minHeight: "170px",
+          }}
+          role="img"
+          aria-label={spec.title}
+        >
+          <defs>
+            <marker
+              id={mutedMarkerId}
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
+            </marker>
+            <marker
+              id={activeMarkerId}
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-curiosity)" />
+            </marker>
+          </defs>
+
+          {layout.zones.map((pz) => (
+            <g key={pz.zone.id}>
+              <rect
+                x={pz.x}
+                y={pz.y}
+                width={pz.width}
+                height={pz.height}
+                rx="14"
+                fill="color-mix(in srgb, var(--bg-card) 55%, transparent)"
+                stroke="var(--border-subtle)"
+                strokeWidth="1.5"
+                strokeDasharray="5 4"
+              />
+              <text
+                x={pz.x + 12}
+                y={pz.y + 16}
+                fontSize="10"
+                fontWeight="800"
+                fill="var(--text-muted)"
+                style={{
+                  textTransform: "uppercase",
+                  letterSpacing: "0.06em",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {pz.zone.label}
+              </text>
+            </g>
+          ))}
+
+          {layout.edges.map((pe, idx) => {
+            const key = `${pe.edge.from}->${pe.edge.to}`;
+            const hasPacket = activePacketKeys.has(key);
+            return (
+              <g key={`${key}-${idx}`}>
+                <path
+                  d={pe.pathD}
+                  fill="none"
+                  stroke={
+                    hasPacket
+                      ? "var(--accent-curiosity)"
+                      : "var(--border-subtle)"
+                  }
+                  strokeWidth={hasPacket ? 2.6 : 1.8}
+                  markerEnd={`url(#${hasPacket ? activeMarkerId : mutedMarkerId})`}
+                />
+                {pe.edge.label && (
+                  <text
+                    x={pe.labelX}
+                    y={pe.labelY - 5}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fontWeight="700"
+                    fill="var(--text-muted)"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    {pe.edge.label}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          {(currentFrame.packets ?? []).map((pkt, idx) => {
+            const pathD = edgePathMap.get(`${pkt.from}->${pkt.to}`);
+            if (!pathD) return null;
+            const orbColor = getPacketHex(pkt.color);
+
+            return (
+              <g key={`pkt-${safeIndex}-${idx}`}>
+                <circle r="6.5" fill={orbColor} opacity="0.28">
+                  <animateMotion
+                    dur="1.45s"
+                    repeatCount="indefinite"
+                    path={pathD}
+                  />
+                </circle>
+                <circle r="4" fill={orbColor}>
+                  <animateMotion
+                    dur="1.45s"
+                    repeatCount="indefinite"
+                    path={pathD}
+                  />
+                </circle>
+              </g>
+            );
+          })}
+
+          {layout.nodes.map((pn) => {
+            const isActive = activeSet.has(pn.node.id);
+            const nodeState: VisualNodeState =
+              currentFrame.nodeStates?.[pn.node.id] ??
+              (isActive ? "active" : "idle");
+            const colors = getNodeColors(nodeState, isActive);
+            const badgeText = currentFrame.nodeBadges?.[pn.node.id];
+            const Icon = getIconComponent(pn.node.icon);
+
+            return (
+              <g key={pn.node.id}>
+                <rect
+                  x={pn.x}
+                  y={pn.y}
+                  width={pn.width}
+                  height={pn.height}
+                  rx="13"
+                  fill={colors.fill}
+                  stroke={colors.stroke}
+                  strokeWidth={isActive || nodeState !== "idle" ? 2.2 : 1.3}
+                />
+                <foreignObject
+                  x={pn.x + 8}
+                  y={pn.y + 6}
+                  width={pn.width - 16}
+                  height={pn.height - 12}
+                >
+                  <div className="h-full flex items-center gap-2 text-left overflow-hidden">
+                    <span
+                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                      style={{
+                        backgroundColor: "var(--bg-card)",
+                        color: colors.stroke,
+                      }}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    <span
+                      className="text-[11px] font-extrabold leading-tight line-clamp-2"
+                      style={{
+                        color: "var(--text-body)",
+                        fontFamily: "var(--font-heading), sans-serif",
+                      }}
+                    >
+                      {pn.node.label}
+                    </span>
+                  </div>
+                </foreignObject>
+
+                {badgeText && (
+                  <g>
+                    <rect
+                      x={pn.x + pn.width - 68}
+                      y={pn.y - 11}
+                      width="66"
+                      height="18"
+                      rx="9"
+                      fill={colors.badgeBg}
+                    />
+                    <text
+                      x={pn.x + pn.width - 35}
+                      y={pn.y + 1}
+                      textAnchor="middle"
+                      fontSize="9"
+                      fontWeight="800"
+                      fill="#FFFFFF"
+                      style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                    >
+                      {badgeText.slice(0, 11)}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      <div
+        className="rounded-2xl border px-4 py-3 space-y-1"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div
+          className="text-[11px] font-extrabold uppercase tracking-wider"
+          style={{
+            color: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          Step {safeIndex + 1} of {totalFrames} · {currentFrame.title}
+        </div>
+        <p className="text-xs sm:text-sm font-medium leading-relaxed mb-0">
+          {currentFrame.caption}
+        </p>
+      </div>
+
+      {totalFrames > 1 && (
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setPlaying((p) => !p)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-extrabold cursor-pointer"
+            style={{
+              backgroundColor: playing
+                ? "var(--accent-curiosity)"
+                : "var(--bg-canvas)",
+              borderColor: playing
+                ? "var(--accent-curiosity)"
+                : "var(--border-subtle)",
+              color: playing ? "#FFFFFF" : "var(--text-body)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {playing ? (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                Pause
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                Auto-Play
+              </>
+            )}
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            {spec.frames.map((_, idx) => (
+              <button
+                key={idx}
+                type="button"
+                aria-label={`Jump to step ${idx + 1}`}
+                onClick={() => {
+                  setPlaying(false);
+                  setFrameIndex(idx);
+                }}
+                className="h-2 rounded-full transition-all cursor-pointer"
+                style={{
+                  width: idx === safeIndex ? "18px" : "8px",
+                  backgroundColor:
+                    idx === safeIndex
+                      ? "var(--accent-curiosity)"
+                      : "var(--border-subtle)",
+                }}
+              />
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Previous step"
+              onClick={() => {
+                setPlaying(false);
+                setFrameIndex((prev) =>
+                  prev === 0 ? totalFrames - 1 : prev - 1
+                );
+              }}
+              className="p-1.5 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next step"
+              onClick={() => {
+                setPlaying(false);
+                setFrameIndex((prev) => (prev + 1) % totalFrames);
+              }}
+              className="p-1.5 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/Stage3QuestionCard.tsx" action="update">
+"use client";
+
+import React, { useState } from "react";
+import { Check, Copy, Lightbulb, Lock, ArrowRight } from "lucide-react";
+import type { LocalQuestionResponse, Stage3Question } from "@/lib/db";
+import { EmeraldCheckStamp } from "@/components/EmeraldCheckStamp";
+import { LikeableBlock } from "@/components/LikeableBlock";
+import { renderInlineBold } from "@/components/TranceReader";
+
+interface Stage3QuestionCardProps {
+  question: Stage3Question;
+  questionIndex: number;
+  totalQuestions: number;
+  pathTitle: string;
+  nodeTitle: string;
+  existingResponse: LocalQuestionResponse | null;
+  isLiked: boolean;
+  onToggleLike: () => Promise<{ liked: boolean }>;
+  onSaveAbResponse: (option: "A" | "B") => Promise<void>;
+  onSaveApplicationResponse: (answerText: string) => Promise<void>;
+  onAdvanceNext: () => void;
+  isFinalQuestion: boolean;
+}
+
+export function Stage3QuestionCard({
+  question,
+  questionIndex,
+  totalQuestions,
+  pathTitle,
+  nodeTitle,
+  existingResponse,
+  isLiked,
+  onToggleLike,
+  onSaveAbResponse,
+  onSaveApplicationResponse,
+  onAdvanceNext,
+  isFinalQuestion,
+}: Stage3QuestionCardProps) {
+  const [draftAnswer, setDraftAnswer] = useState(
+    () => existingResponse?.answerText ?? ""
+  );
+  const [saving, setSaving] = useState(false);
+  const [copiedForCritique, setCopiedForCritique] = useState(false);
+
+  const isAnswered = Boolean(existingResponse?.isCompleted);
+  const nextLabel = isFinalQuestion
+    ? "Finish Module →"
+    : `Next Question (${questionIndex + 2}/${totalQuestions}) →`;
+
+  async function handleCopyForLlmCritique() {
+    if (question.type !== "complex_application") return;
+    const text = [
+      `Act as a Principal Engineer / Applied Scientist reviewing my technical solution for "${nodeTitle}" (${pathTitle}).`,
+      "",
+      `PROBLEM: ${question.prompt}`,
+      "",
+      `MY RECORDED SOLUTION:\n${draftAnswer.trim()}`,
+      "",
+      "Critique my reasoning directly: highlight what is strong, expose any blind spots or edge-case failures, and suggest how to tighten the architecture.",
+    ].join("\n");
+
+    await navigator.clipboard.writeText(text);
+    setCopiedForCritique(true);
+    setTimeout(() => setCopiedForCritique(false), 2400);
+  }
+
+  if (question.type === "ab_misconception") {
+    const picked = existingResponse?.selectedOption ?? null;
+
+    return (
+      <div className="min-h-dvh flex flex-col justify-center px-4 py-6 max-w-2xl mx-auto">
+        <LikeableBlock isLiked={isLiked} onToggleLike={onToggleLike}>
+          <div
+            className="animate-card-deal rounded-3xl border p-6 sm:p-8 space-y-5 shadow-xs"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: isAnswered
+                ? "var(--accent-mastery)"
+                : "var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-extrabold uppercase tracking-wider">
+              <span
+                style={{
+                  color: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                Diagnostic A/B · {questionIndex + 1} of {totalQuestions}
+              </span>
+              <span
+                style={{
+                  color: "var(--text-muted)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {nodeTitle}
+              </span>
+            </div>
+
+            <h2
+              className="text-xl sm:text-2xl font-extrabold leading-snug"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              {renderInlineBold(question.prompt)}
+            </h2>
+
+            <div className="space-y-3">
+              {(
+                [
+                  {
+                    key: "A" as const,
+                    text: question.optionA,
+                    rationale: question.rationaleA,
+                  },
+                  {
+                    key: "B" as const,
+                    text: question.optionB,
+                    rationale: question.rationaleB,
+                  },
+                ] as const
+              ).map((opt) => {
+                const isSelected = picked === opt.key;
+                const isCorrect = question.correctOption === opt.key;
+
+                let borderColor = "var(--border-subtle)";
+                if (picked) {
+                  if (isCorrect) {
+                    borderColor = "var(--accent-mastery)";
+                  } else if (isSelected) {
+                    borderColor = "var(--accent-curiosity)";
+                  }
+                }
+
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => void onSaveAbResponse(opt.key)}
+                    className="w-full text-left rounded-2xl border p-4 transition-all cursor-pointer space-y-2.5"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor,
+                      borderWidth:
+                        picked && (isSelected || isCorrect) ? "2px" : "1px",
+                    }}
+                  >
+                    <div className="flex items-start gap-3">
+                      <span
+                        className="w-7 h-7 rounded-full border flex items-center justify-center text-xs font-extrabold shrink-0"
+                        style={{
+                          borderColor,
+                          backgroundColor:
+                            picked && isCorrect
+                              ? "var(--accent-mastery)"
+                              : isSelected
+                                ? "var(--accent-curiosity)"
+                                : "var(--bg-card)",
+                          color:
+                            picked && (isCorrect || isSelected)
+                              ? "#FFFFFF"
+                              : "var(--text-body)",
+                          fontFamily: "var(--font-heading), sans-serif",
+                        }}
+                      >
+                        {opt.key}
+                      </span>
+                      <span className="text-sm sm:text-base font-bold leading-snug pt-0.5">
+                        {renderInlineBold(opt.text)}
+                      </span>
+                    </div>
+
+                    {picked && (
+                      <div
+                        className="ml-10 pt-2 border-t text-xs sm:text-sm leading-relaxed"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          color: isCorrect
+                            ? "var(--accent-mastery)"
+                            : "var(--text-body)",
+                        }}
+                      >
+                        <span
+                          className="font-extrabold uppercase tracking-wider text-[10px] mr-1.5"
+                          style={{
+                            fontFamily: "var(--font-heading), sans-serif",
+                          }}
+                        >
+                          {isCorrect
+                            ? "Verified Mechanism:"
+                            : isSelected
+                              ? "Why This Trap Happens:"
+                              : "Common Misconception:"}
+                        </span>
+                        {renderInlineBold(opt.rationale)}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              className="pt-3 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              {isAnswered ? (
+                <>
+                  <EmeraldCheckStamp
+                    label="Diagnostic Complete"
+                    sublabel="Swipe Left ← for next card"
+                  />
+                  <button
+                    type="button"
+                    onClick={onAdvanceNext}
+                    className="px-4 py-2.5 rounded-xl text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--accent-mastery)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    {nextLabel}
+                  </button>
+                </>
+              ) : (
+                <div
+                  className="inline-flex items-center gap-1.5 text-xs font-bold"
+                  style={{
+                    color: "var(--text-muted)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Pick Option A or B to unlock Swipe Left &larr;
+                </div>
+              )}
+            </div>
+          </div>
+        </LikeableBlock>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-dvh px-4 py-8 pb-28 max-w-2xl mx-auto">
+      <LikeableBlock isLiked={isLiked} onToggleLike={onToggleLike}>
+        <div
+          className="animate-card-deal rounded-3xl border p-6 sm:p-8 space-y-5 shadow-xs"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: isAnswered
+              ? "var(--accent-mastery)"
+              : "var(--border-subtle)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 text-xs font-extrabold uppercase tracking-wider">
+            <span
+              style={{
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              Complex Application · {questionIndex + 1} of {totalQuestions}
+            </span>
+            <span
+              style={{
+                color: "var(--text-muted)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              Open Synthesis
+            </span>
+          </div>
+
+          <h2
+            className="text-xl sm:text-2xl font-extrabold leading-snug"
+            style={{ fontFamily: "var(--font-heading), sans-serif" }}
+          >
+            {nodeTitle}
+          </h2>
+
+          <div className="text-base leading-relaxed whitespace-pre-line">
+            {renderInlineBold(question.prompt)}
+          </div>
+
+          <div className="space-y-3 pt-2">
+            <label
+              htmlFor={`app-answer-${question.id}`}
+              className="block text-xs font-extrabold uppercase tracking-wider"
+              style={{
+                color: "var(--text-muted)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              Record Your Reasoning / Architecture Solution
+            </label>
+            <textarea
+              id={`app-answer-${question.id}`}
+              rows={6}
+              value={draftAnswer}
+              onChange={(e) => setDraftAnswer(e.target.value)}
+              placeholder="Think through the physical/logical constraints, trade-offs, and your proposed design..."
+              className="w-full p-4 rounded-2xl border text-sm leading-relaxed outline-none focus:ring-2"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-body)",
+              }}
+            />
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={saving || draftAnswer.trim().length === 0}
+                onClick={async () => {
+                  setSaving(true);
+                  try {
+                    await onSaveApplicationResponse(draftAnswer.trim());
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+                className="px-5 py-2.5 rounded-xl font-extrabold text-xs text-white disabled:opacity-45 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--accent-mastery)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {saving
+                  ? "Recording..."
+                  : isAnswered
+                    ? "Update Recorded Solution"
+                    : "Record Solution"}
+              </button>
+
+              {isAnswered && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyForLlmCritique()}
+                  className="px-3.5 py-2.5 rounded-xl border font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {copiedForCritique ? (
+                    <>
+                      <Check
+                        className="w-3.5 h-3.5"
+                        style={{ color: "var(--accent-mastery)" }}
+                      />
+                      Copied for LLM Critique!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy for LLM Critique
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {isAnswered && question.keyConsiderations && (
+            <div
+              className="rounded-2xl border p-4 space-y-1.5"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div
+                className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider"
+                style={{
+                  color: "var(--accent-curiosity)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                <Lightbulb className="w-3.5 h-3.5" />
+                Expert Lens to Compare Against
+              </div>
+              <p className="text-xs sm:text-sm leading-relaxed mb-0">
+                {renderInlineBold(question.keyConsiderations)}
+              </p>
+            </div>
+          )}
+
+          <div
+            className="pt-3 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            {isAnswered ? (
+              <>
+                <EmeraldCheckStamp
+                  label="Solution Recorded"
+                  sublabel="Swipe Left ← to continue"
+                />
+                <button
+                  type="button"
+                  onClick={onAdvanceNext}
+                  className="px-4 py-2.5 rounded-xl text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent-mastery)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {nextLabel}
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </>
+            ) : (
+              <div
+                className="inline-flex items-center gap-1.5 text-xs font-bold"
+                style={{
+                  color: "var(--text-muted)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Record your solution to unlock Swipe Left &larr;
+              </div>
+            )}
+          </div>
+        </div>
+      </LikeableBlock>
+    </div>
+  );
+}
+</file>
+
+<file path="components/PreferencesDrawer.tsx" action="update">
+"use client";
+
+import React, { useEffect } from "react";
+import { X, Sun, Moon, Monitor, LogOut, Check } from "lucide-react";
+import type { ReaderSettings } from "@/lib/db";
+import type { PublicUser } from "@/lib/auth-service";
+import { FONT_FAMILY_CSS_MAP } from "@/lib/preferences";
+
+interface PreferencesDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  settings: ReaderSettings;
+  onUpdateSettings: (partial: Partial<Omit<ReaderSettings, "id">>) => void;
+  user: PublicUser;
+  onLogout: () => void;
+}
+
+const FONT_OPTIONS: Array<{
+  id: ReaderSettings["fontFamily"];
+  label: string;
+  tag: string;
+}> = [
+  { id: "literata", label: "Literata", tag: "Book Serif" },
+  { id: "merriweather", label: "Merriweather", tag: "Crisp Serif" },
+  { id: "inter", label: "Inter", tag: "Clean Sans" },
+  { id: "atkinson", label: "Atkinson", tag: "High Legibility" },
+];
+
+export function PreferencesDrawer({
+  open,
+  onClose,
+  settings,
+  onUpdateSettings,
+  user,
+  onLogout,
+}: PreferencesDrawerProps) {
+  useEffect(() => {
+    if (!open) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      onClick={onClose}
+      role="presentation"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4 cursor-pointer"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Reader and Preferences"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl border p-6 shadow-xl max-h-[88dvh] overflow-y-auto cursor-default"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+          paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 1.5rem)",
+        }}
+      >
+        <div className="flex items-center justify-between mb-6">
+          <div>
+            <h2
+              className="text-lg font-extrabold"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              Reader &amp; Preferences
+            </h2>
+            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+              Signed in as @{user.username}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close preferences"
+            className="p-2 rounded-full border cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* 1. Theme Polarity Selector */}
+        <div className="mb-6">
+          <p
+            className="text-xs font-bold uppercase tracking-wider mb-2.5"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Reading Polarity (Theme)
+          </p>
+          <div className="grid grid-cols-3 gap-2.5">
+            {(
+              [
+                { id: "parchment", label: "Parchment", icon: Sun },
+                { id: "midnight", label: "Midnight", icon: Moon },
+                { id: "system", label: "Auto OS", icon: Monitor },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = settings.theme === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ theme: id })}
+                  className="flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl border text-xs font-bold cursor-pointer transition-all"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: active
+                      ? "var(--accent-curiosity)"
+                      : "var(--border-subtle)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  <Icon
+                    className="w-4 h-4"
+                    style={{
+                      color: active
+                        ? "var(--accent-curiosity)"
+                        : "var(--text-muted)",
+                    }}
+                  />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2. 4-Font Individual Speed Switcher */}
+        <div className="mb-6">
+          <p
+            className="text-xs font-bold uppercase tracking-wider mb-2.5"
+            style={{
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            Personal Speed Font (+35% WPM Calibrator)
+          </p>
+          <div className="grid grid-cols-2 gap-2.5">
+            {FONT_OPTIONS.map((font) => {
+              const active = settings.fontFamily === font.id;
+              return (
+                <button
+                  key={font.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ fontFamily: font.id })}
+                  className="text-left p-3 rounded-xl border cursor-pointer flex items-center justify-between"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: active
+                      ? "var(--accent-curiosity)"
+                      : "var(--border-subtle)",
+                    fontFamily: FONT_FAMILY_CSS_MAP[font.id],
+                  }}
+                >
+                  <div>
+                    <div className="text-sm font-bold">{font.label}</div>
+                    <div
+                      className="text-xs"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {font.tag}
+                    </div>
+                  </div>
+                  {active && (
+                    <Check
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: "var(--accent-curiosity)" }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 3. Sign Out */}
+        <button
+          type="button"
+          onClick={onLogout}
+          className="w-full py-3 px-4 rounded-xl border font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          <LogOut className="w-4 h-4" />
+          Sign Out (@{user.username})
+        </button>
+      </div>
+    </div>
+  );
+}
+</file>
+
+<file path="tests/repo-audit-hardening.test.ts" action="create">
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach } from "vitest";
+import {
+  db,
+  recomputePathUnlocks,
+  type LocalConceptNode,
+  type LocalLikedItem,
+  type LocalPath,
+} from "@/lib/db";
+import {
+  applyPulledDeltaToLocalDB,
+  enqueueSyncMutations,
+} from "@/lib/sync-client";
+import { tokenizeInlineFormatting } from "@/components/TranceReader";
+
+describe("Repository Audit Hardening Suite", () => {
+  beforeEach(async () => {
+    await db.paths.clear();
+    await db.conceptNodes.clear();
+    await db.episodes.clear();
+    await db.questionResponses.clear();
+    await db.likedItems.clear();
+    await db.outbox.clear();
+  });
+
+  it("Fix #1: purges queued child outbox upserts when parent Path is deleted before sync flush", async () => {
+    const now = "2026-12-13T15:30:00.000Z";
+    const path: LocalPath = {
+      id: "path-temp",
+      userId: "u1",
+      title: "Temp Path",
+      targetOutcome: "Test",
+      baselineGk: [],
+      isPaused: false,
+      updatedAt: now,
+    };
+    const node: LocalConceptNode = {
+      id: "node-temp",
+      nodeKey: "ep_01",
+      userId: "u1",
+      pathId: "path-temp",
+      microTitle: "Node 1",
+      coreConcept: "C1",
+      intrigueQuestion: "Q1?",
+      prerequisites: [],
+      status: "unlocked",
+      hasContent: false,
+      lastParagraphIndex: 0,
+      updatedAt: now,
+    };
+
+    await enqueueSyncMutations(
+      [
+        { entityType: "path", entityId: path.id, action: "upsert", payload: path, updatedAt: now },
+        { entityType: "node", entityId: node.id, action: "upsert", payload: node, updatedAt: now },
+      ],
+      false
+    );
+    expect(await db.outbox.count()).toBe(2);
+
+    // Deleting the Path purges orphaned child node upserts from outbox
+    await enqueueSyncMutations(
+      [{ entityType: "path", entityId: path.id, action: "delete", updatedAt: now }],
+      false
+    );
+    const remaining = await db.outbox.toArray();
+    expect(remaining).toHaveLength(1);
+    expect(remaining.at(0)?.id).toBe("path:path-temp");
+    expect(remaining.at(0)?.action).toBe("delete");
+  });
+
+  it("Fix #2: applies authoritative remote Mark Unread resets and prunes remote unliked items via snapshotIds", async () => {
+    const completedLocal: LocalConceptNode = {
+      id: "n1",
+      nodeKey: "ep_01",
+      userId: "u1",
+      pathId: "p1",
+      microTitle: "WAL",
+      coreConcept: "Log",
+      intrigueQuestion: "Why?",
+      prerequisites: [],
+      status: "completed",
+      hasContent: true,
+      currentStage: "questions",
+      currentQuestionIndex: 1,
+      lastParagraphIndex: 0,
+      updatedAt: "2026-12-13T14:00:00.000Z",
+    };
+    const staleLocalLike: LocalLikedItem = {
+      id: "like-deleted-remotely",
+      userId: "u1",
+      pathId: "p1",
+      nodeId: "n1",
+      blockKey: "hook",
+      targetType: "hook_question",
+      pathTitle: "DB",
+      nodeTitle: "WAL",
+      contentText: "Why?",
+      likedAt: "2026-12-13T14:00:00.000Z",
+      updatedAt: "2026-12-13T14:00:00.000Z",
+    };
+
+    await db.conceptNodes.put(completedLocal);
+    await db.likedItems.put(staleLocalLike);
+
+    // Desktop marked n1 Unread and deleted like-deleted-remotely
+    await applyPulledDeltaToLocalDB(
+      {
+        serverTime: "2026-12-13T15:35:00.000Z",
+        paths: [],
+        nodes: [
+          {
+            ...completedLocal,
+            status: "unlocked",
+            currentStage: "hook",
+            currentQuestionIndex: 0,
+            updatedAt: "2026-12-13T15:34:00.000Z",
+          },
+        ],
+        episodes: [],
+        responses: [],
+        likes: [],
+      },
+      {
+        pathIds: ["p1"],
+        episodeNodeIds: ["n1"],
+        responseIds: [],
+        likeIds: [], // like was removed on Desktop!
+      }
+    );
+
+    const updatedNode = await db.conceptNodes.get("n1");
+    expect(updatedNode?.status).toBe("unlocked");
+    expect(updatedNode?.currentStage).toBe("hook");
+    expect(await db.likedItems.count()).toBe(0);
+  });
+
+  it("Fix #3: re-locks untouched dependent child nodes when a parent prerequisite is marked Unread", async () => {
+    const now = "2026-12-13T15:30:00.000Z";
+    await db.conceptNodes.bulkAdd([
+      {
+        id: "parent",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Parent",
+        coreConcept: "C1",
+        intrigueQuestion: "Q1?",
+        prerequisites: [],
+        status: "unlocked", // Reset from completed -> unlocked!
+        hasContent: true,
+        currentStage: "hook",
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "child",
+        nodeKey: "ep_02",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Child",
+        coreConcept: "C2",
+        intrigueQuestion: "Q2?",
+        prerequisites: ["ep_01"],
+        status: "unlocked", // Was unlocked earlier, untouched
+        hasContent: true,
+        currentStage: "hook",
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ]);
+
+    await recomputePathUnlocks("p1");
+    expect((await db.conceptNodes.get("child"))?.status).toBe("locked");
+  });
+
+  it("Fix #6: tokenizes both **bold** phrases and `inline code` chips cleanly", () => {
+    const tokens = tokenizeInlineFormatting(
+      "Requires **majority quorum** of `(N / 2) + 1` nodes."
+    );
+    expect(tokens).toEqual([
+      { kind: "text", value: "Requires " },
+      { kind: "bold", value: "majority quorum" },
+      { kind: "text", value: " of " },
+      { kind: "code", value: "(N / 2) + 1" },
+      { kind: "text", value: " nodes." },
+    ]);
+  });
+});
+</file>
+
+<command cwd="." reason="Run full Vitest suite including audit hardening tests, TypeScript check, ESLint, and Next.js 16.5 production build">
+npm test && npx tsc --noEmit && npm run lint && npm run build
+</command>
+
+<request_files>
+  <path>app/layout.tsx</path>
+  <path>app/manifest.ts</path>
+  <path>next.config.ts</path>
+</request_files>
+
+<patch_complete />

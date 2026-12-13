@@ -1,0 +1,39 @@
+# ScrollNovel — Master Architecture, Product Decisions & Milestone Roadmap
+
+## 1. Core Vision & First-Principles Product Thesis
+ScrollNovel is a **Mobile-First Progressive Web App (PWA)** designed to beat TikTok, Instagram Reels, and YouTube Shorts during moments of boredom (especially 9:00 PM – 1:00 AM) by replacing fragmented 30-second snippets with **unbroken 4–5 minute (800–1,100 word) "Light-Novel" learning chapters**. Users generate unlimited structured curricula at **$0 API cost** using their existing ChatGPT Web or Gemini Web sessions on desktop and paste them into the app, which syncs seamlessly to their phone.
+
+## 2. Locked Behavioral & UI/UX Decisions (Do Not Regress)
+1. **Why 800–1,100 Words Instead of 30s Cards:** 30-second text breaks trigger the *Digital Switching Boredom Paradox* (interrupting reading right after the 30–45s mental warm-up). Chapters must remain unbroken at **800–1,100 words (~4–5 min trance)**.
+2. **Pre-Read Intrigue Hook (Replaces End Cliffhanger):** Every lesson opens with a high-curiosity **Intrigue Question** *before* the prose to spark a curiosity gap, followed by optional **`gkNotes` pills** ONLY when genuinely obscure prerequisite terms appear (hidden completely when empty; no left-swipe analogy bloat).
+3. **Organic Narrative Grouping & Bold Sub-Headings:** No rigid mechanical 300-word spacers. Instead, the LLM divides each chapter naturally ($\le$200 words per beat, 2–3 sentence airy paragraphs) using **3–5 bold `### Sub-Topic Headings`** (*Plus Jakarta Sans* `800` weight + `3px` curiosity accent left border) plus a mid-chapter **Twist / Surprise Callout** (`plot_twist` | `counterintuitive_fact` | `real_world_disaster`).
+4. **Toggleable End-of-Chapter Q&A:** Users can toggle the closing 1-tap question ON or OFF. In `Feed`, Q&A defaults to **OFF** for pure continuous chapter-to-chapter scrolling, using **Implicit Scroll Completion (90% scroll depth + >=45s dwell time)** to unlock downstream DAG nodes.
+5. **Evidence-Based Polarity & Typography:**
+   - **Primary Default Theme:** **Warm Light-Novel Parchment** (`#F6F1E7` canvas, `#EFE8D8` card, `#1F2124` charcoal ink, `#D95D39` terracotta curiosity accent, `#2E7D5B` sage mastery accent) leveraging the *Positive Polarity Advantage* for faster reading and sharper pupil focus.
+   - **Dark / Bedtime Theme:** **Dimmed Midnight Ink** (`#12141A` canvas, `#1A1D26` card, `#DED9CE` 85% bone ink, `#F59E0B` amber curiosity accent, `#10B981` emerald mastery accent) synced via OS `prefers-color-scheme` or manual override.
+   - **4-Font Individual Speed Switcher:** *Literata* (default serif), *Merriweather*, *Inter*, and *Atkinson Hyperlegible* (unlocking up to +35% individual WPM).
+   - **Golden Reader CSS:** `font-size: clamp(18.5px, 2.2vw, 20px)`, `line-height: 1.5` (never `>=1.8`), `max-width: 52ch`, `letter-spacing: +0.015em`, **zero half-word Bionic bolding** (sparse full-phrase bolding only), `100dvh` safe-area layout, **zero visible countdown timers**, and a subtle **3-segment `2px` top progress thread**.
+
+## 3. Technical Stack & Security Architecture
+- **Framework:** Next.js 16.5 (App Router, TypeScript, Tailwind CSS v4) Standalone PWA (`app/manifest.ts` + `public/icon.svg`).
+- **Database & ORM:** PostgreSQL (hosted on Supabase) managed strictly via **Prisma v6 ORM** (`prisma/schema.prisma`, `lib/prisma.ts`) using Transaction Pooler (`DATABASE_URL`, port `6543?pgbouncer=true`) and Session Pooler (`DIRECT_URL`, port `5432`). **No Supabase JS SDKs or Supabase Data API keys are used.**
+- **Authentication:** Custom **JWT Authentication** (`jose` HS256 + `bcryptjs` 12-round password hashing) backed by Prisma `User` table (`username`, optional `email`, `passwordHash`) and a 30-day `httpOnly` cookie (`scrollnovel_session`). Login accepts **either Email or Username + Password**.
+- **Local-First Cache:** **Dexie.js (`IndexedDB`)** (`lib/db.ts`) mirrors `Path`, `ConceptNode`, `Episode`, and `ReaderSettings` on-device for `<5ms` zero-spinner transitions, with debounced `lastParagraphIndex` writes (500ms local, 12s / `visibilitychange` cloud flush).
+- **DAG Engine & Parser:** Lazy-loaded **React Flow (`@xyflow/react`) + Dagre** inside `Plan` only (`0 KB` graph JS loaded on `Home`/`Feed`). Stage 1 DAG Blueprint uses strict JSON; Stage 2 3-Chapter Batch (~3,000 words) uses crash-proof custom delimiter tags (`===NODE: key===`, `---GK---`, `---BODY---`, `---TWIST---`, `---CHECK---`) immune to quote-escaping bugs.
+- **Automated Verification:** **Vitest** (`npm test`) verifies JWT auth, DAG cycle/topological logic, delimiter parsing, sync merging, and completion rules before any plan checkbox is marked `[x]`.
+
+## 4. Screen Flow & 3-Tab Shell (`Plan` | `Home` | `Feed`)
+- **Intro & Auth:** Shown only when logged out (`Sign In / Sign Up` with Email or Username + Password). Logged-in users bypass in `<0.3s` straight to their last active tab (`Home` or `Feed`).
+- **Bottom Nav Bar:** `Plan | Home (Initial Default) | Feed`. Auto-hides on scroll-down inside any chapter; slides back in on slight scroll-up.
+- **`Home` Tab:** `Resume Last Read` shortcut pill at top -> **Active Paths** (`isPaused = false`) showing progress & `Ready` fuel count -> **Paused Paths** sunk to bottom (`isPaused = true`, excluded from `Feed`). Clicking an Active Path opens its highest-priority incomplete/in-progress DAG lesson at `lastParagraphIndex` with a `1 of K Unlocked` branch switcher and `☰` Slide-Out Checklist Menu (showing Completed vs. Remaining + `Clear & Re-Paste`).
+- **`Plan` Tab:** List of Paths + `+ Add New Path` -> Interactive DAG view (`Completed`, `Unlocked Ready`, `Unlocked Needs Text`, `Locked`) -> Stage 1 Blueprint Prompt copier/paster -> Stage 2 `Copy Next 3 Nodes Prompt` copier/paster + node-level `Mark Known / Skip` & `Clear & Re-Paste`.
+- **`Feed` Tab:** Full-screen (`100dvh`) shuffled stream across unpaused `Ready` nodes obeying each Path's DAG order. Supports `Skip Hook` / horizontal swipe on Intrigue Header (`<0.5s` swap without marking completed) and continuous Q&A-free scrolling by default.
+
+## 5. Strict Milestone Execution Order (Follow Sequentially 01 -> 06)
+Even though WebBridge's dashboard lists highest-numbered plans first, **always implement and verify plans in strict dependency order (`01 -> 02 -> 03 -> 04 -> 05 -> 06`)**:
+- **Milestone 1 (`plans/01-foundation-prisma-supabase-pwa.md`):** Prisma v6 (`User`, `Path`, `ConceptNode`, `Episode`), Custom JWT helpers (`lib/auth.ts`), Dexie store (`lib/db.ts`), Vitest setup, PWA manifest & Golden CSS.
+- **Milestone 2 (`plans/02-auth-and-app-shell.md`):** Auth API routes (`signup`, `login` via email/username, `logout`, `me`), Intro/Auth UI, `<0.3s` session bypass, auto-hiding `Plan | Home | Feed` shell, and Reader Preferences sheet.
+- **Milestone 3 (`plans/03-plan-tab-dag-llm-studio.md`):** Stage 1 JSON Blueprint prompt/parser + cycle detector, Stage 2 3-Chapter Delimiter prompt/parser, lazy-loaded React Flow + Dagre DAG studio, and node actions (`Skip`, `Re-Paste`).
+- **Milestone 4 (`plans/04-local-first-sync-engine.md`):** `/api/paths`, `/api/nodes`, `/api/sync` endpoints, Dexie hydration on login, optimistic local mutations, and debounced `lastParagraphIndex` background sync.
+- **Milestone 5 (`plans/05-home-and-trance-reader.md`):** `Home` Active/Paused Path management, `Resume Last Read` pill, DAG tie-breaker opener, unbroken Light-Novel Reader (`###` headings, `gkNotes`, Twist callout, `☰` checklist drawer), and Dual Completion Engine.
+- **Milestone 6 (`plans/06-feed-continuous-stream.md`):** Multi-path DAG-safe `Feed` shuffler, `<0.5s` `Skip Hook` swap, Q&A-OFF continuous chapter-to-chapter spring transitions, and empty/caught-up states.

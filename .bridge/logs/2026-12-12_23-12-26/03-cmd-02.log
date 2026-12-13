@@ -1,0 +1,17 @@
+Command   : npx tsc --noEmit && npm run build
+CWD       : .
+Reason    : TEST-2: Verify strict TypeScript compilation and full Next.js 16 production build
+Status    : executed
+Exit Code : 2
+Timed Out : false
+Duration  : 2815 ms
+------------------------------------------------------------
+components/AppShell.tsx(4,44): error TS2305: Module '"lucide-react"' has no exported member 'CloudCheck'.
+lib/prisma-sync-store.ts(281,13): error TS2322: Type 'ClosingCheck | undefined' is not assignable to type 'InputJsonValue | NullableJsonNullValueInput | undefined'.
+  Type 'ClosingCheck' is not assignable to type 'InputJsonValue | NullableJsonNullValueInput | undefined'.
+    Type 'ClosingCheck' is not assignable to type 'InputJsonObject'.
+      Index signature for type 'string' is missing in type 'ClosingCheck'.
+lib/prisma-sync-store.ts(289,13): error TS2322: Type 'ClosingCheck | undefined' is not assignable to type 'InputJsonValue | NullableJsonNullValueInput | undefined'.
+  Type 'ClosingCheck' is not assignable to type 'InputJsonValue | NullableJsonNullValueInput | undefined'.
+    Type 'ClosingCheck' is not assignable to type 'InputJsonObject'.
+      Index signature for type 'string' is missing in type 'ClosingCheck'.

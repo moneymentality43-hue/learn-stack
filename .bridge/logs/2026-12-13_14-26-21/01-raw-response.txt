@@ -1,0 +1,2269 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Implement Milestone 11 (Plan 11):
+1. Create lib/visual-layout.ts (Dagre responsive TB/LR node & zone auto-layout + curved SVG edge path generator) and lib/visual-lab-math.ts (asymptote-safe parametric models for queue_latency, roofline, amdahl, quorum, linear_ratio).
+2. Create KodeKloud-style visual players in components/visuals/: ArchitectureFlowPlayer (animated SVG signal packets + Auto-Play + step scrubber), BeforeAfterTogglePlayer, SequenceTimelinePlayer, StateCellsInspector, InteractiveLabCard, VisualCheatSheetCard, MiniDagContextStrip, and VisualRenderer (with 1-tap Fullscreen Focus Modal and data-no-card-swipe gesture isolation).
+3. Fix assertion in tests/visual-dsl-and-parser.test.ts and add unit tests in tests/visual-players-and-math.test.ts.
+</summary>
+
+<file path="lib/visual-layout.ts" action="create">
+import dagre from "@dagrejs/dagre";
+import type {
+  VisualFlowEdge,
+  VisualFlowNode,
+  VisualZone,
+} from "@/lib/visual-schema";
+
+export interface PositionedVisualNode {
+  node: VisualFlowNode;
+  x: number; // Top-left x
+  y: number; // Top-left y
+  cx: number; // Center x
+  cy: number; // Center y
+  width: number;
+  height: number;
+}
+
+export interface PositionedVisualEdge {
+  edge: VisualFlowEdge;
+  pathD: string;
+  labelX: number;
+  labelY: number;
+}
+
+export interface PositionedVisualZone {
+  zone: VisualZone;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ComputedFlowLayout {
+  width: number;
+  height: number;
+  nodes: PositionedVisualNode[];
+  edges: PositionedVisualEdge[];
+  zones: PositionedVisualZone[];
+}
+
+/**
+ * Computes responsive Dagre layout (`TB` for mobile portrait, `LR` for desktop)
+ * with curved quadratic SVG edge paths and spatial zone bounding boxes.
+ */
+export function computeFlowVisualLayout(params: {
+  nodes: VisualFlowNode[];
+  edges: VisualFlowEdge[];
+  zones?: VisualZone[];
+  direction: "TB" | "LR";
+}): ComputedFlowLayout {
+  const { nodes, edges, zones = [], direction } = params;
+  const nodeWidth = direction === "TB" ? 168 : 154;
+  const nodeHeight = direction === "TB" ? 58 : 64;
+  const pad = 28;
+
+  const g = new dagre.graphlib.Graph();
+  g.setDefaultEdgeLabel(() => ({}));
+  g.setGraph({
+    rankdir: direction,
+    nodesep: direction === "TB" ? 36 : 38,
+    ranksep: direction === "TB" ? 58 : 74,
+    marginx: pad,
+    marginy: pad,
+  });
+
+  for (const n of nodes) {
+    g.setNode(n.id, { width: nodeWidth, height: nodeHeight });
+  }
+  for (const e of edges) {
+    g.setEdge(e.from, e.to);
+  }
+
+  dagre.layout(g);
+
+  const positionedNodes: PositionedVisualNode[] = [];
+  const nodeMap = new Map<string, PositionedVisualNode>();
+
+  let maxX = 320;
+  let maxY = 180;
+
+  for (const n of nodes) {
+    const pos = g.node(n.id) ?? { x: pad + nodeWidth / 2, y: pad + nodeHeight / 2 };
+    const x = Math.round(pos.x - nodeWidth / 2);
+    const y = Math.round(pos.y - nodeHeight / 2);
+    const item: PositionedVisualNode = {
+      node: n,
+      x,
+      y,
+      cx: Math.round(pos.x),
+      cy: Math.round(pos.y),
+      width: nodeWidth,
+      height: nodeHeight,
+    };
+    positionedNodes.push(item);
+    nodeMap.set(n.id, item);
+    maxX = Math.max(maxX, x + nodeWidth + pad);
+    maxY = Math.max(maxY, y + nodeHeight + pad);
+  }
+
+  // Compute spatial zone bounding boxes around member nodes
+  const positionedZones: PositionedVisualZone[] = [];
+  for (const z of zones) {
+    const members = positionedNodes.filter((pn) => pn.node.zoneId === z.id);
+    if (members.length === 0) continue;
+    const minZx = Math.min(...members.map((m) => m.x)) - 14;
+    const minZy = Math.min(...members.map((m) => m.y)) - 26;
+    const maxZx = Math.max(...members.map((m) => m.x + m.width)) + 14;
+    const maxZy = Math.max(...members.map((m) => m.y + m.height)) + 14;
+    positionedZones.push({
+      zone: z,
+      x: Math.max(6, minZx),
+      y: Math.max(6, minZy),
+      width: maxZx - Math.max(6, minZx),
+      height: maxZy - Math.max(6, minZy),
+    });
+    maxX = Math.max(maxX, maxZx + 12);
+    maxY = Math.max(maxY, maxZy + 12);
+  }
+
+  // Compute smooth quadratic Bezier edge paths connecting source border -> target border
+  const positionedEdges: PositionedVisualEdge[] = [];
+  for (const e of edges) {
+    const src = nodeMap.get(e.from);
+    const dst = nodeMap.get(e.to);
+    if (!src || !dst) continue;
+
+    let x1 = src.cx;
+    let y1 = src.cy;
+    let x2 = dst.cx;
+    let y2 = dst.cy;
+
+    const dx = dst.cx - src.cx;
+    const dy = dst.cy - src.cy;
+
+    if (Math.abs(dy) >= Math.abs(dx)) {
+      y1 = dy >= 0 ? src.y + src.height : src.y;
+      y2 = dy >= 0 ? dst.y : dst.y + dst.height;
+    } else {
+      x1 = dx >= 0 ? src.x + src.width : src.x;
+      x2 = dx >= 0 ? dst.x : dst.x + dst.width;
+    }
+
+    const midX = (x1 + x2) / 2;
+    const midY = (y1 + y2) / 2;
+    // Slight perpendicular curve offset so bidirectional edges never overlap
+    const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+    const curveOffset = Math.min(18, len * 0.12);
+    const cx = Math.round(midX - ((y2 - y1) / len) * curveOffset);
+    const cy = Math.round(midY + ((x2 - x1) / len) * curveOffset);
+
+    positionedEdges.push({
+      edge: e,
+      pathD: `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`,
+      labelX: Math.round((x1 + 2 * cx + x2) / 4),
+      labelY: Math.round((y1 + 2 * cy + y2) / 4),
+    });
+  }
+
+  return {
+    width: Math.ceil(maxX),
+    height: Math.ceil(maxY),
+    nodes: positionedNodes,
+    edges: positionedEdges,
+    zones: positionedZones,
+  };
+}
+</file>
+
+<file path="lib/visual-lab-math.ts" action="create">
+import type { LabModelId, LabSliderSpec } from "@/lib/visual-schema";
+
+export interface LabMetricBar {
+  label: string;
+  valueText: string;
+  percent: number; // 0..100
+  status: "healthy" | "warning" | "danger";
+}
+
+export interface LabEvaluationResult {
+  metrics: LabMetricBar[];
+  insight: string;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v));
+}
+
+function firstVal(
+  sliders: LabSliderSpec[],
+  values: Record<string, number>,
+  index: number,
+  fallback: number
+): number {
+  const sl = sliders.at(index);
+  if (!sl) return fallback;
+  const raw = values[sl.id];
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : sl.defaultValue;
+}
+
+/**
+ * Pure, zero-eval, asymptote-safe parametric evaluators for InteractiveLabCard.
+ */
+export function evaluateLabModel(
+  model: LabModelId,
+  sliders: LabSliderSpec[],
+  values: Record<string, number>
+): LabEvaluationResult {
+  if (model === "queue_latency") {
+    const rawUtil = firstVal(sliders, values, 0, 70);
+    const rho = clamp(rawUtil > 1 ? rawUtil / 100 : rawUtil, 0.05, 0.985);
+    const waitMultiplier = 1 / (1 - rho);
+    const p99Multiplier = waitMultiplier * 2.3;
+    const status =
+      rho >= 0.85 ? "danger" : rho >= 0.7 ? "warning" : "healthy";
+
+    return {
+      metrics: [
+        {
+          label: "Server Utilization (ρ)",
+          valueText: `${Math.round(rho * 100)}%`,
+          percent: Math.round(rho * 100),
+          status,
+        },
+        {
+          label: "Avg Latency Multiplier (1 / (1 - ρ))",
+          valueText: `${waitMultiplier.toFixed(1)}×`,
+          percent: clamp(Math.round((waitMultiplier / 20) * 100), 6, 100),
+          status,
+        },
+        {
+          label: "Estimated p99 Tail Latency",
+          valueText: `${p99Multiplier.toFixed(1)}× base`,
+          percent: clamp(Math.round((p99Multiplier / 35) * 100), 8, 100),
+          status,
+        },
+      ],
+      insight:
+        rho >= 0.85
+          ? "Latency cliff triggered: above 85% utilization, small traffic bursts cause unbounded queue build-up."
+          : rho >= 0.7
+            ? "Approaching the knee of the M/M/1 curve — tail latency begins climbing non-linearly."
+            : "Healthy headroom: queue depth stays near zero with predictable p99 latency.",
+    };
+  }
+
+  if (model === "quorum") {
+    const n = Math.max(1, Math.round(firstVal(sliders, values, 0, 3)));
+    const quorum = Math.floor(n / 2) + 1;
+    const faultTolerance = Math.floor((n - 1) / 2);
+    const isEven = n % 2 === 0;
+
+    return {
+      metrics: [
+        {
+          label: "Cluster Size (N)",
+          valueText: `${n} nodes`,
+          percent: clamp(Math.round((n / 9) * 100), 10, 100),
+          status: isEven ? "warning" : "healthy",
+        },
+        {
+          label: "Write Quorum Needed (⌊N/2⌋ + 1)",
+          valueText: `${quorum} votes`,
+          percent: clamp(Math.round((quorum / n) * 100), 15, 100),
+          status: "healthy",
+        },
+        {
+          label: "Simultaneous Failures Tolerated",
+          valueText: `${faultTolerance} node${faultTolerance === 1 ? "" : "s"}`,
+          percent: clamp(Math.round((faultTolerance / 4) * 100), 5, 100),
+          status: faultTolerance === 0 ? "danger" : isEven ? "warning" : "healthy",
+        },
+      ],
+      insight: isEven
+        ? `Even-sized ${n}-node cluster wastes a server: it tolerates only ${faultTolerance} failure(s) — identical to a ${n - 1}-node cluster, while adding hardware failure surface.`
+        : `Optimal odd-sized cluster: ${n} nodes tolerate ${faultTolerance} failure(s) while guaranteeing any two ${quorum}-node quorums overlap.`,
+    };
+  }
+
+  if (model === "roofline") {
+    const intensity = Math.max(0.5, firstVal(sliders, values, 0, 16));
+    const memBw = Math.max(50, firstVal(sliders, values, 1, 1000)); // GB/s
+    const peakTflops = 300;
+    const memBoundTflops = (intensity * memBw) / 1000;
+    const achieved = Math.min(peakTflops, memBoundTflops);
+    const isMemoryBound = memBoundTflops < peakTflops;
+
+    return {
+      metrics: [
+        {
+          label: "Achieved Compute",
+          valueText: `${achieved.toFixed(1)} TFLOP/s`,
+          percent: clamp(Math.round((achieved / peakTflops) * 100), 4, 100),
+          status: isMemoryBound ? "warning" : "healthy",
+        },
+        {
+          label: "Compute Utilization",
+          valueText: `${Math.round((achieved / peakTflops) * 100)}% of peak`,
+          percent: clamp(Math.round((achieved / peakTflops) * 100), 4, 100),
+          status: isMemoryBound ? "danger" : "healthy",
+        },
+      ],
+      insight: isMemoryBound
+        ? "Memory-Bound regime: GPU ALUs are stalling on HBM bandwidth. Tiling into SRAM / increasing arithmetic intensity speeds up execution far more than faster ALUs."
+        : "Compute-Bound regime: kernel saturates peak tensor compute efficiently!",
+    };
+  }
+
+  if (model === "amdahl") {
+    const parallelPct = clamp(firstVal(sliders, values, 0, 80), 5, 99);
+    const cores = Math.max(1, Math.round(firstVal(sliders, values, 1, 8)));
+    const p = parallelPct / 100;
+    const speedup = 1 / (1 - p + p / cores);
+    const maxTheoretical = 1 / (1 - p);
+
+    return {
+      metrics: [
+        {
+          label: `Speedup (${cores} cores)`,
+          valueText: `${speedup.toFixed(2)}×`,
+          percent: clamp(Math.round((speedup / maxTheoretical) * 100), 8, 100),
+          status: speedup >= maxTheoretical * 0.7 ? "warning" : "healthy",
+        },
+        {
+          label: "Serial Ceiling (∞ cores)",
+          valueText: `${maxTheoretical.toFixed(2)}× max`,
+          percent: clamp(Math.round((maxTheoretical / 20) * 100), 10, 100),
+          status: "healthy",
+        },
+      ],
+      insight: `Because ${100 - parallelPct}% of work remains strictly serial, even infinite cores can never exceed ${maxTheoretical.toFixed(1)}× speedup.`,
+    };
+  }
+
+  // Fallback linear_ratio
+  const sl0 = sliders.at(0);
+  const v0 = firstVal(sliders, values, 0, 50);
+  const pct0 = sl0
+    ? clamp(Math.round(((v0 - sl0.min) / (sl0.max - sl0.min)) * 100), 0, 100)
+    : 50;
+
+  return {
+    metrics: [
+      {
+        label: sl0?.label ?? "Primary Parameter",
+        valueText: `${v0}${sl0?.unit ? ` ${sl0.unit}` : ""}`,
+        percent: pct0,
+        status: pct0 > 80 ? "warning" : "healthy",
+      },
+      {
+        label: "Headroom Remaining",
+        valueText: `${100 - pct0}%`,
+        percent: 100 - pct0,
+        status: 100 - pct0 < 20 ? "danger" : "healthy",
+      },
+    ],
+    insight: "Adjust the slider to observe how resource headroom shifts across the operating range.",
+  };
+}
+</file>
+
+<file path="components/visuals/ArchitectureFlowPlayer.tsx" action="create">
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Play,
+  Pause,
+  ChevronLeft,
+  ChevronRight,
+  Monitor,
+  Server,
+  Database,
+  Cpu,
+  HardDrive,
+  Lock,
+  Network,
+  Cloud,
+  Layers,
+  Zap,
+} from "lucide-react";
+import type {
+  ArchitectureFlowSpec,
+  VisualIconKind,
+  VisualNodeState,
+} from "@/lib/visual-schema";
+import { computeFlowVisualLayout } from "@/lib/visual-layout";
+
+interface ArchitectureFlowPlayerProps {
+  spec: Omit<ArchitectureFlowSpec, "type">;
+  compact?: boolean;
+}
+
+function getIconComponent(icon?: VisualIconKind) {
+  switch (icon) {
+    case "client":
+      return Monitor;
+    case "server":
+      return Server;
+    case "db":
+      return Database;
+    case "cache":
+      return Zap;
+    case "queue":
+      return Layers;
+    case "cpu":
+    case "gpu":
+      return Cpu;
+    case "disk":
+      return HardDrive;
+    case "lock":
+      return Lock;
+    case "network":
+      return Network;
+    case "cloud":
+      return Cloud;
+    default:
+      return Server;
+  }
+}
+
+function getNodeColors(state: VisualNodeState, isActive: boolean): {
+  stroke: string;
+  fill: string;
+  badgeBg: string;
+} {
+  if (state === "failed") {
+    return {
+      stroke: "#EF4444",
+      fill: "color-mix(in srgb, #EF4444 14%, var(--bg-canvas))",
+      badgeBg: "#EF4444",
+    };
+  }
+  if (state === "bottleneck") {
+    return {
+      stroke: "#F59E0B",
+      fill: "color-mix(in srgb, #F59E0B 14%, var(--bg-canvas))",
+      badgeBg: "#F59E0B",
+    };
+  }
+  if (state === "healthy") {
+    return {
+      stroke: "var(--accent-mastery)",
+      fill: "color-mix(in srgb, var(--accent-mastery) 13%, var(--bg-canvas))",
+      badgeBg: "var(--accent-mastery)",
+    };
+  }
+  if (state === "active" || isActive) {
+    return {
+      stroke: "var(--accent-curiosity)",
+      fill: "color-mix(in srgb, var(--accent-curiosity) 12%, var(--bg-canvas))",
+      badgeBg: "var(--accent-curiosity)",
+    };
+  }
+  return {
+    stroke: "var(--border-subtle)",
+    fill: "var(--bg-canvas)",
+    badgeBg: "var(--text-muted)",
+  };
+}
+
+function getPacketHex(color?: "curiosity" | "mastery" | "danger"): string {
+  if (color === "danger") return "#EF4444";
+  if (color === "mastery") return "#10B981";
+  return "#F59E0B";
+}
+
+export function ArchitectureFlowPlayer({
+  spec,
+  compact = false,
+}: ArchitectureFlowPlayerProps) {
+  const [frameIndex, setFrameIndex] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [isNarrow, setIsNarrow] = useState(false);
+
+  useEffect(() => {
+    function updateWidth() {
+      setIsNarrow(window.innerWidth < 640);
+    }
+    updateWidth();
+    window.addEventListener("resize", updateWidth);
+    return () => window.removeEventListener("resize", updateWidth);
+  }, []);
+
+  const totalFrames = spec.frames.length;
+  const safeIndex = Math.min(frameIndex, Math.max(0, totalFrames - 1));
+  const currentFrame = spec.frames.at(safeIndex) ?? spec.frames.at(0)!;
+
+  useEffect(() => {
+    if (!playing || totalFrames <= 1) return;
+    const timer = setInterval(() => {
+      setFrameIndex((prev) => (prev + 1) % totalFrames);
+    }, 3200);
+    return () => clearInterval(timer);
+  }, [playing, totalFrames]);
+
+  const layout = useMemo(
+    () =>
+      computeFlowVisualLayout({
+        nodes: spec.nodes,
+        edges: spec.edges,
+        zones: spec.zones,
+        direction: isNarrow ? "TB" : "LR",
+      }),
+    [spec.nodes, spec.edges, spec.zones, isNarrow]
+  );
+
+  const edgePathMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const pe of layout.edges) {
+      map.set(`${pe.edge.from}->${pe.edge.to}`, pe.pathD);
+    }
+    return map;
+  }, [layout.edges]);
+
+  const activeSet = useMemo(
+    () => new Set(currentFrame.activeNodes),
+    [currentFrame.activeNodes]
+  );
+
+  const activePacketKeys = useMemo(
+    () =>
+      new Set(
+        (currentFrame.packets ?? []).map((p) => `${p.from}->${p.to}`)
+      ),
+    [currentFrame.packets]
+  );
+
+  return (
+    <div className="space-y-3" data-no-card-swipe="true">
+      {/* Responsive Animated SVG Diagram Canvas */}
+      <div
+        className="w-full overflow-x-auto rounded-2xl border p-2"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <svg
+          viewBox={`0 0 ${layout.width} ${layout.height}`}
+          className="w-full h-auto block mx-auto"
+          style={{
+            maxHeight: compact ? "320px" : "460px",
+            minHeight: "170px",
+          }}
+          role="img"
+          aria-label={spec.title}
+        >
+          <defs>
+            <marker
+              id="kk-arrow-muted"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
+            </marker>
+            <marker
+              id="kk-arrow-active"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-curiosity)" />
+            </marker>
+          </defs>
+
+          {/* 1. Spatial Zones */}
+          {layout.zones.map((pz) => (
+            <g key={pz.zone.id}>
+              <rect
+                x={pz.x}
+                y={pz.y}
+                width={pz.width}
+                height={pz.height}
+                rx="14"
+                fill="color-mix(in srgb, var(--bg-card) 55%, transparent)"
+                stroke="var(--border-subtle)"
+                strokeWidth="1.5"
+                strokeDasharray="5 4"
+              />
+              <text
+                x={pz.x + 12}
+                y={pz.y + 16}
+                fontSize="10"
+                fontWeight="800"
+                fill="var(--text-muted)"
+                style={{
+                  textTransform: "uppercase",
+                  letterSpacing: "0.06em",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {pz.zone.label}
+              </text>
+            </g>
+          ))}
+
+          {/* 2. Directed System Edges */}
+          {layout.edges.map((pe, idx) => {
+            const key = `${pe.edge.from}->${pe.edge.to}`;
+            const hasPacket = activePacketKeys.has(key);
+            return (
+              <g key={`${key}-${idx}`}>
+                <path
+                  d={pe.pathD}
+                  fill="none"
+                  stroke={
+                    hasPacket
+                      ? "var(--accent-curiosity)"
+                      : "var(--border-subtle)"
+                  }
+                  strokeWidth={hasPacket ? 2.6 : 1.8}
+                  markerEnd={
+                    hasPacket
+                      ? "url(#kk-arrow-active)"
+                      : "url(#kk-arrow-muted)"
+                  }
+                />
+                {pe.edge.label && (
+                  <text
+                    x={pe.labelX}
+                    y={pe.labelY - 5}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fontWeight="700"
+                    fill="var(--text-muted)"
+                    style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                  >
+                    {pe.edge.label}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          {/* 3. Animated Signal Packet Orbs Moving Along Active Edges */}
+          {(currentFrame.packets ?? []).map((pkt, idx) => {
+            const pathD = edgePathMap.get(`${pkt.from}->${pkt.to}`);
+            if (!pathD) return null;
+            const orbColor = getPacketHex(pkt.color);
+
+            return (
+              <g key={`pkt-${safeIndex}-${idx}`}>
+                <circle r="6.5" fill={orbColor} opacity="0.28">
+                  <animateMotion
+                    dur="1.45s"
+                    repeatCount="indefinite"
+                    path={pathD}
+                  />
+                </circle>
+                <circle r="4" fill={orbColor}>
+                  <animateMotion
+                    dur="1.45s"
+                    repeatCount="indefinite"
+                    path={pathD}
+                  />
+                </circle>
+              </g>
+            );
+          })}
+
+          {/* 4. System Component Nodes + Live Badges */}
+          {layout.nodes.map((pn) => {
+            const isActive = activeSet.has(pn.node.id);
+            const nodeState: VisualNodeState =
+              currentFrame.nodeStates?.[pn.node.id] ??
+              (isActive ? "active" : "idle");
+            const colors = getNodeColors(nodeState, isActive);
+            const badgeText = currentFrame.nodeBadges?.[pn.node.id];
+            const Icon = getIconComponent(pn.node.icon);
+
+            return (
+              <g key={pn.node.id}>
+                <rect
+                  x={pn.x}
+                  y={pn.y}
+                  width={pn.width}
+                  height={pn.height}
+                  rx="13"
+                  fill={colors.fill}
+                  stroke={colors.stroke}
+                  strokeWidth={isActive || nodeState !== "idle" ? 2.2 : 1.3}
+                />
+                <foreignObject
+                  x={pn.x + 8}
+                  y={pn.y + 6}
+                  width={pn.width - 16}
+                  height={pn.height - 12}
+                >
+                  <div className="h-full flex items-center gap-2 text-left overflow-hidden">
+                    <span
+                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                      style={{
+                        backgroundColor: "var(--bg-card)",
+                        color: colors.stroke,
+                      }}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    <span
+                      className="text-[11px] font-extrabold leading-tight line-clamp-2"
+                      style={{
+                        color: "var(--text-body)",
+                        fontFamily: "var(--font-heading), sans-serif",
+                      }}
+                    >
+                      {pn.node.label}
+                    </span>
+                  </div>
+                </foreignObject>
+
+                {badgeText && (
+                  <g>
+                    <rect
+                      x={pn.x + pn.width - 68}
+                      y={pn.y - 11}
+                      width="66"
+                      height="18"
+                      rx="9"
+                      fill={colors.badgeBg}
+                    />
+                    <text
+                      x={pn.x + pn.width - 35}
+                      y={pn.y + 1}
+                      textAnchor="middle"
+                      fontSize="9"
+                      fontWeight="800"
+                      fill="#FFFFFF"
+                      style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                    >
+                      {badgeText.slice(0, 11)}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* Synchronized Frame Caption Box */}
+      <div
+        className="rounded-2xl border px-4 py-3 space-y-1"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div
+          className="text-[11px] font-extrabold uppercase tracking-wider"
+          style={{
+            color: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          Step {safeIndex + 1} of {totalFrames} · {currentFrame.title}
+        </div>
+        <p className="text-xs sm:text-sm font-medium leading-relaxed mb-0">
+          {currentFrame.caption}
+        </p>
+      </div>
+
+      {/* KodeKloud Playback Controls */}
+      {totalFrames > 1 && (
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setPlaying((p) => !p)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-extrabold cursor-pointer"
+            style={{
+              backgroundColor: playing
+                ? "var(--accent-curiosity)"
+                : "var(--bg-canvas)",
+              borderColor: playing
+                ? "var(--accent-curiosity)"
+                : "var(--border-subtle)",
+              color: playing ? "#FFFFFF" : "var(--text-body)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {playing ? (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                Pause
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                Auto-Play
+              </>
+            )}
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            {spec.frames.map((_, idx) => (
+              <button
+                key={idx}
+                type="button"
+                aria-label={`Jump to step ${idx + 1}`}
+                onClick={() => {
+                  setPlaying(false);
+                  setFrameIndex(idx);
+                }}
+                className="h-2 rounded-full transition-all cursor-pointer"
+                style={{
+                  width: idx === safeIndex ? "18px" : "8px",
+                  backgroundColor:
+                    idx === safeIndex
+                      ? "var(--accent-curiosity)"
+                      : "var(--border-subtle)",
+                }}
+              />
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Previous step"
+              onClick={() => {
+                setPlaying(false);
+                setFrameIndex((prev) =>
+                  prev === 0 ? totalFrames - 1 : prev - 1
+                );
+              }}
+              className="p-1.5 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next step"
+              onClick={() => {
+                setPlaying(false);
+                setFrameIndex((prev) => (prev + 1) % totalFrames);
+              }}
+              className="p-1.5 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/visuals/BeforeAfterTogglePlayer.tsx" action="create">
+"use client";
+
+import React, { useState } from "react";
+import { AlertTriangle, CheckCircle2 } from "lucide-react";
+import type { BeforeAfterSpec } from "@/lib/visual-schema";
+import { ArchitectureFlowPlayer } from "@/components/visuals/ArchitectureFlowPlayer";
+
+interface BeforeAfterTogglePlayerProps {
+  spec: BeforeAfterSpec;
+  compact?: boolean;
+}
+
+export function BeforeAfterTogglePlayer({
+  spec,
+  compact = false,
+}: BeforeAfterTogglePlayerProps) {
+  const [mode, setMode] = useState<"naive" | "engineered">("naive");
+
+  return (
+    <div className="space-y-3" data-no-card-swipe="true">
+      <div
+        className="grid grid-cols-2 p-1 rounded-2xl border gap-1"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+          fontFamily: "var(--font-heading), sans-serif",
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setMode("naive")}
+          className="py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          style={{
+            backgroundColor:
+              mode === "naive"
+                ? "color-mix(in srgb, #EF4444 16%, var(--bg-card))"
+                : "transparent",
+            color: mode === "naive" ? "#EF4444" : "var(--text-muted)",
+          }}
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {spec.naiveLabel || "Naive (Fails)"}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMode("engineered")}
+          className="py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          style={{
+            backgroundColor:
+              mode === "engineered"
+                ? "color-mix(in srgb, var(--accent-mastery) 16%, var(--bg-card))"
+                : "transparent",
+            color:
+              mode === "engineered"
+                ? "var(--accent-mastery)"
+                : "var(--text-muted)",
+          }}
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {spec.engineeredLabel || "Engineered (Wins)"}
+          </span>
+        </button>
+      </div>
+
+      <ArchitectureFlowPlayer
+        key={mode}
+        spec={mode === "naive" ? spec.naive : spec.engineered}
+        compact={compact}
+      />
+    </div>
+  );
+}
+</file>
+
+<file path="components/visuals/SequenceTimelinePlayer.tsx" action="create">
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { Play, Pause, ChevronLeft, ChevronRight } from "lucide-react";
+import type { SequenceTimelineSpec } from "@/lib/visual-schema";
+
+interface SequenceTimelinePlayerProps {
+  spec: SequenceTimelineSpec;
+}
+
+export function SequenceTimelinePlayer({ spec }: SequenceTimelinePlayerProps) {
+  const [stepIdx, setStepIdx] = useState(0);
+  const [playing, setPlaying] = useState(false);
+
+  const total = spec.steps.length;
+  const safeIdx = Math.min(stepIdx, Math.max(0, total - 1));
+  const currentStep = spec.steps.at(safeIdx)!;
+
+  useEffect(() => {
+    if (!playing || total <= 1) return;
+    const t = setInterval(() => {
+      setStepIdx((prev) => (prev + 1) % total);
+    }, 2800);
+    return () => clearInterval(t);
+  }, [playing, total]);
+
+  const actorIndex = new Map(spec.actors.map((a, i) => [a.id, i]));
+  const colWidth = 115;
+  const svgWidth = Math.max(300, spec.actors.length * colWidth + 24);
+  const rowHeight = 46;
+  const headerY = 44;
+  const svgHeight = headerY + total * rowHeight + 22;
+
+  return (
+    <div className="space-y-3" data-no-card-swipe="true">
+      <div
+        className="w-full overflow-x-auto rounded-2xl border p-2"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <svg
+          viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+          className="w-full h-auto block mx-auto"
+          style={{ minWidth: "280px" }}
+          role="img"
+          aria-label={spec.title}
+        >
+          {/* Actor Headers & Vertical Lifelines */}
+          {spec.actors.map((actor, idx) => {
+            const cx = idx * colWidth + colWidth / 2 + 12;
+            return (
+              <g key={actor.id}>
+                <line
+                  x1={cx}
+                  y1={headerY}
+                  x2={cx}
+                  y2={svgHeight - 10}
+                  stroke="var(--border-subtle)"
+                  strokeWidth="1.5"
+                  strokeDasharray="4 4"
+                />
+                <rect
+                  x={cx - 46}
+                  y={8}
+                  width="92"
+                  height="30"
+                  rx="10"
+                  fill="var(--bg-card)"
+                  stroke="var(--border-subtle)"
+                  strokeWidth="1.3"
+                />
+                <text
+                  x={cx}
+                  y={27}
+                  textAnchor="middle"
+                  fontSize="10.5"
+                  fontWeight="800"
+                  fill="var(--text-body)"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  {actor.label.slice(0, 14)}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Step Message Arrows */}
+          {spec.steps.map((step, idx) => {
+            const fromCol = actorIndex.get(step.from) ?? 0;
+            const toCol = actorIndex.get(step.to) ?? 0;
+            const x1 = fromCol * colWidth + colWidth / 2 + 12;
+            const x2 = toCol * colWidth + colWidth / 2 + 12;
+            const y = headerY + idx * rowHeight + 28;
+            const isActive = idx === safeIdx;
+            const isPast = idx < safeIdx;
+
+            const strokeColor =
+              step.kind === "error" || step.kind === "timeout"
+                ? "#EF4444"
+                : step.kind === "response"
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)";
+
+            const dir = x2 >= x1 ? 1 : -1;
+            const endX = x2 === x1 ? x1 + 36 : x2 - dir * 8;
+
+            return (
+              <g
+                key={idx}
+                opacity={isActive ? 1 : isPast ? 0.65 : 0.25}
+                onClick={() => {
+                  setPlaying(false);
+                  setStepIdx(idx);
+                }}
+                style={{ cursor: "pointer" }}
+              >
+                <line
+                  x1={x1}
+                  y1={y}
+                  x2={endX}
+                  y2={y}
+                  stroke={strokeColor}
+                  strokeWidth={isActive ? 2.6 : 1.6}
+                  strokeDasharray={step.kind === "response" ? "5 3" : undefined}
+                />
+                {x2 !== x1 && (
+                  <polygon
+                    points={`${x2},${y} ${x2 - dir * 8},${y - 4.5} ${x2 - dir * 8},${y + 4.5}`}
+                    fill={strokeColor}
+                  />
+                )}
+                <text
+                  x={(x1 + x2) / 2}
+                  y={y - 7}
+                  textAnchor="middle"
+                  fontSize="10"
+                  fontWeight={isActive ? "800" : "600"}
+                  fill={isActive ? strokeColor : "var(--text-body)"}
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  {step.kind === "error" || step.kind === "timeout" ? "✗ " : ""}
+                  {step.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      <div
+        className="rounded-2xl border px-4 py-3 space-y-1"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div
+          className="text-[11px] font-extrabold uppercase tracking-wider"
+          style={{
+            color:
+              currentStep.kind === "error" || currentStep.kind === "timeout"
+                ? "#EF4444"
+                : "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          Event {safeIdx + 1}/{total} · {currentStep.label}
+        </div>
+        <p className="text-xs sm:text-sm font-medium leading-relaxed mb-0">
+          {currentStep.note}
+        </p>
+      </div>
+
+      {total > 1 && (
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setPlaying((p) => !p)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-extrabold cursor-pointer"
+            style={{
+              backgroundColor: playing
+                ? "var(--accent-curiosity)"
+                : "var(--bg-canvas)",
+              borderColor: playing
+                ? "var(--accent-curiosity)"
+                : "var(--border-subtle)",
+              color: playing ? "#FFFFFF" : "var(--text-body)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {playing ? (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                Pause
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                Play
+              </>
+            )}
+          </button>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Previous event"
+              onClick={() => {
+                setPlaying(false);
+                setStepIdx((prev) => (prev === 0 ? total - 1 : prev - 1));
+              }}
+              className="p-1.5 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next event"
+              onClick={() => {
+                setPlaying(false);
+                setStepIdx((prev) => (prev + 1) % total);
+              }}
+              className="p-1.5 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/visuals/StateCellsInspector.tsx" action="create">
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { Play, Pause, ChevronLeft, ChevronRight } from "lucide-react";
+import type { CellVisualState, StateCellsSpec } from "@/lib/visual-schema";
+
+interface StateCellsInspectorProps {
+  spec: StateCellsSpec;
+}
+
+function getCellStyle(state: CellVisualState): React.CSSProperties {
+  switch (state) {
+    case "mastery":
+      return {
+        borderColor: "var(--accent-mastery)",
+        backgroundColor:
+          "color-mix(in srgb, var(--accent-mastery) 14%, var(--bg-canvas))",
+      };
+    case "active":
+      return {
+        borderColor: "var(--accent-curiosity)",
+        backgroundColor:
+          "color-mix(in srgb, var(--accent-curiosity) 14%, var(--bg-canvas))",
+      };
+    case "dirty":
+      return {
+        borderColor: "#F59E0B",
+        backgroundColor: "color-mix(in srgb, #F59E0B 14%, var(--bg-canvas))",
+      };
+    case "evicted":
+      return {
+        borderColor: "#EF4444",
+        borderStyle: "dashed",
+        opacity: 0.65,
+        backgroundColor: "color-mix(in srgb, #EF4444 10%, var(--bg-canvas))",
+      };
+    default:
+      return {
+        borderColor: "var(--border-subtle)",
+        backgroundColor: "var(--bg-canvas)",
+      };
+  }
+}
+
+export function StateCellsInspector({ spec }: StateCellsInspectorProps) {
+  const [frameIdx, setFrameIdx] = useState(0);
+  const [playing, setPlaying] = useState(false);
+
+  const total = spec.frames.length;
+  const safeIdx = Math.min(frameIdx, Math.max(0, total - 1));
+  const frame = spec.frames.at(safeIdx)!;
+
+  useEffect(() => {
+    if (!playing || total <= 1) return;
+    const t = setInterval(() => {
+      setFrameIdx((prev) => (prev + 1) % total);
+    }, 2800);
+    return () => clearInterval(t);
+  }, [playing, total]);
+
+  return (
+    <div className="space-y-3" data-no-card-swipe="true">
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+        {frame.cells.map((cell, idx) => (
+          <div
+            key={idx}
+            className="rounded-xl border p-3 transition-all space-y-1 relative"
+            style={getCellStyle(cell.state)}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span
+                className="text-[10px] font-extrabold uppercase tracking-wider"
+                style={{
+                  color: "var(--text-muted)",
+                  fontFamily: "var(--font-heading), sans-serif",
+                }}
+              >
+                {cell.label}
+              </span>
+              {cell.pointer && (
+                <span
+                  className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full text-white"
+                  style={{
+                    backgroundColor: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  ↑ {cell.pointer}
+                </span>
+              )}
+            </div>
+            <div
+              className="text-xs sm:text-sm font-extrabold font-mono break-words"
+              style={{ color: "var(--text-body)" }}
+            >
+              {cell.value}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div
+        className="rounded-2xl border px-4 py-3 space-y-1"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div
+          className="text-[11px] font-extrabold uppercase tracking-wider"
+          style={{
+            color: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          State {safeIdx + 1}/{total} · {frame.title}
+        </div>
+        <p className="text-xs sm:text-sm font-medium leading-relaxed mb-0">
+          {frame.caption}
+        </p>
+      </div>
+
+      {total > 1 && (
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setPlaying((p) => !p)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-extrabold cursor-pointer"
+            style={{
+              backgroundColor: playing
+                ? "var(--accent-curiosity)"
+                : "var(--bg-canvas)",
+              borderColor: playing
+                ? "var(--accent-curiosity)"
+                : "var(--border-subtle)",
+              color: playing ? "#FFFFFF" : "var(--text-body)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {playing ? (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                Pause
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" />
+                Step Play
+              </>
+            )}
+          </button>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Previous state"
+              onClick={() => {
+                setPlaying(false);
+                setFrameIdx((prev) => (prev === 0 ? total - 1 : prev - 1));
+              }}
+              className="p-1.5 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next state"
+              onClick={() => {
+                setPlaying(false);
+                setFrameIdx((prev) => (prev + 1) % total);
+              }}
+              className="p-1.5 rounded-xl border cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/visuals/InteractiveLabCard.tsx" action="create">
+"use client";
+
+import React, { useMemo, useState } from "react";
+import type { InteractiveLabSpec } from "@/lib/visual-schema";
+import { evaluateLabModel } from "@/lib/visual-lab-math";
+
+interface InteractiveLabCardProps {
+  spec: InteractiveLabSpec;
+}
+
+export function InteractiveLabCard({ spec }: InteractiveLabCardProps) {
+  const [values, setValues] = useState<Record<string, number>>(() => {
+    const initial: Record<string, number> = {};
+    for (const s of spec.sliders) {
+      initial[s.id] = s.defaultValue;
+    }
+    return initial;
+  });
+
+  const evaluation = useMemo(
+    () => evaluateLabModel(spec.model, spec.sliders, values),
+    [spec.model, spec.sliders, values]
+  );
+
+  return (
+    <div className="space-y-4" data-no-card-swipe="true">
+      {spec.caption && (
+        <p className="text-xs sm:text-sm mb-0" style={{ color: "var(--text-muted)" }}>
+          {spec.caption}
+        </p>
+      )}
+
+      {/* Sliders */}
+      <div className="space-y-3">
+        {spec.sliders.map((sl) => {
+          const val = values[sl.id] ?? sl.defaultValue;
+          return (
+            <div key={sl.id} className="space-y-1.5">
+              <div
+                className="flex items-center justify-between text-xs font-extrabold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                <span>{sl.label}</span>
+                <span style={{ color: "var(--accent-curiosity)" }}>
+                  {val}
+                  {sl.unit ? ` ${sl.unit}` : ""}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={sl.min}
+                max={sl.max}
+                step={sl.step}
+                value={val}
+                onChange={(e) =>
+                  setValues((prev) => ({
+                    ...prev,
+                    [sl.id]: Number(e.target.value),
+                  }))
+                }
+                className="w-full cursor-pointer accent-[var(--accent-curiosity)]"
+              />
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Live Metric Bars */}
+      <div
+        className="rounded-2xl border p-4 space-y-3"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        {evaluation.metrics.map((m, idx) => {
+          const barColor =
+            m.status === "danger"
+              ? "#EF4444"
+              : m.status === "warning"
+                ? "#F59E0B"
+                : "var(--accent-mastery)";
+
+          return (
+            <div key={idx} className="space-y-1">
+              <div
+                className="flex items-center justify-between text-xs font-bold"
+                style={{ fontFamily: "var(--font-heading), sans-serif" }}
+              >
+                <span style={{ color: "var(--text-muted)" }}>{m.label}</span>
+                <span style={{ color: barColor }}>{m.valueText}</span>
+              </div>
+              <div
+                className="h-2.5 w-full rounded-full overflow-hidden"
+                style={{ backgroundColor: "var(--bg-card)" }}
+              >
+                <div
+                  className="h-full rounded-full transition-all duration-150"
+                  style={{ width: `${m.percent}%`, backgroundColor: barColor }}
+                />
+              </div>
+            </div>
+          );
+        })}
+
+        <p className="text-xs font-semibold leading-relaxed pt-2 border-t mb-0" style={{ borderColor: "var(--border-subtle)" }}>
+          {evaluation.insight}
+        </p>
+      </div>
+    </div>
+  );
+}
+</file>
+
+<file path="components/visuals/VisualCheatSheetCard.tsx" action="create">
+"use client";
+
+import React from "react";
+import { Check } from "lucide-react";
+import type { DecisionMatrixSpec } from "@/lib/visual-schema";
+
+interface VisualCheatSheetCardProps {
+  spec: DecisionMatrixSpec;
+}
+
+export function VisualCheatSheetCard({ spec }: VisualCheatSheetCardProps) {
+  return (
+    <div className="space-y-3" data-no-card-swipe="true">
+      <div
+        className="w-full overflow-x-auto rounded-2xl border"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <table className="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr
+              className="border-b"
+              style={{
+                borderColor: "var(--border-subtle)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <th className="py-2.5 px-3 font-extrabold">Criterion</th>
+              {spec.columns.map((col, idx) => (
+                <th key={idx} className="py-2.5 px-3 font-extrabold">
+                  {col}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {spec.rows.map((row, rIdx) => (
+              <tr
+                key={rIdx}
+                className="border-b last:border-b-0"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <td
+                  className="py-2.5 px-3 font-bold"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  {row.criterion}
+                </td>
+                {spec.columns.map((_, cIdx) => {
+                  const val = row.values.at(cIdx) ?? "—";
+                  const isWinner = row.winnerIndex === cIdx;
+                  return (
+                    <td
+                      key={cIdx}
+                      className="py-2.5 px-3 font-medium"
+                      style={{
+                        color: isWinner
+                          ? "var(--accent-mastery)"
+                          : "var(--text-body)",
+                        fontWeight: isWinner ? 800 : 500,
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        {isWinner && <Check className="w-3 h-3 shrink-0" />}
+                        {val}
+                      </span>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {spec.takeaway && (
+        <div
+          className="rounded-xl border px-3.5 py-2.5 text-xs font-bold leading-relaxed"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--accent-mastery)",
+            color: "var(--accent-mastery)",
+          }}
+        >
+          Rule of Thumb: {spec.takeaway}
+        </div>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/visuals/MiniDagContextStrip.tsx" action="create">
+"use client";
+
+import React, { useMemo } from "react";
+import { ArrowRight } from "lucide-react";
+import type { LocalConceptNode } from "@/lib/db";
+
+interface MiniDagContextStripProps {
+  currentNode: LocalConceptNode;
+  allPathNodes: LocalConceptNode[];
+}
+
+export function resolveMiniDagNeighbors(
+  currentNode: LocalConceptNode,
+  allPathNodes: LocalConceptNode[]
+): {
+  prereqs: LocalConceptNode[];
+  unlocks: LocalConceptNode[];
+} {
+  const byKey = new Map(allPathNodes.map((n) => [n.nodeKey, n]));
+  const prereqs = currentNode.prerequisites
+    .map((k) => byKey.get(k))
+    .filter((n): n is LocalConceptNode => Boolean(n));
+
+  const unlocks = allPathNodes.filter((n) =>
+    n.prerequisites.includes(currentNode.nodeKey)
+  );
+
+  return { prereqs, unlocks };
+}
+
+/**
+ * Zero-LLM-token spatial DAG context breadcrumb displayed on Stage 1 Question Cards.
+ */
+export function MiniDagContextStrip({
+  currentNode,
+  allPathNodes,
+}: MiniDagContextStripProps) {
+  const { prereqs, unlocks } = useMemo(
+    () => resolveMiniDagNeighbors(currentNode, allPathNodes),
+    [currentNode, allPathNodes]
+  );
+
+  if (prereqs.length === 0 && unlocks.length === 0) {
+    return null;
+  }
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-1.5 text-[10px] font-extrabold pt-2"
+      style={{ fontFamily: "var(--font-heading), sans-serif" }}
+    >
+      {prereqs.slice(0, 2).map((p) => (
+        <span
+          key={p.id}
+          className="px-2 py-0.5 rounded-md border"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--accent-mastery)",
+          }}
+        >
+          {p.nodeKey}
+        </span>
+      ))}
+
+      {prereqs.length > 0 && (
+        <ArrowRight
+          className="w-3 h-3 shrink-0"
+          style={{ color: "var(--text-muted)" }}
+        />
+      )}
+
+      <span
+        className="px-2 py-0.5 rounded-md border"
+        style={{
+          backgroundColor:
+            "color-mix(in srgb, var(--accent-curiosity) 14%, var(--bg-canvas))",
+          borderColor: "var(--accent-curiosity)",
+          color: "var(--accent-curiosity)",
+        }}
+      >
+        {currentNode.nodeKey} (Now)
+      </span>
+
+      {unlocks.length > 0 && (
+        <>
+          <ArrowRight
+            className="w-3 h-3 shrink-0"
+            style={{ color: "var(--text-muted)" }}
+          />
+          {unlocks.slice(0, 2).map((u) => (
+            <span
+              key={u.id}
+              className="px-2 py-0.5 rounded-md border"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {u.nodeKey}
+            </span>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/visuals/VisualRenderer.tsx" action="create">
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { Maximize2, X, Layers } from "lucide-react";
+import type { VisualSpec } from "@/lib/visual-schema";
+import { ArchitectureFlowPlayer } from "@/components/visuals/ArchitectureFlowPlayer";
+import { BeforeAfterTogglePlayer } from "@/components/visuals/BeforeAfterTogglePlayer";
+import { SequenceTimelinePlayer } from "@/components/visuals/SequenceTimelinePlayer";
+import { StateCellsInspector } from "@/components/visuals/StateCellsInspector";
+import { InteractiveLabCard } from "@/components/visuals/InteractiveLabCard";
+import { VisualCheatSheetCard } from "@/components/visuals/VisualCheatSheetCard";
+
+interface VisualRendererProps {
+  spec: VisualSpec;
+}
+
+function getTypeLabel(type: VisualSpec["type"]): string {
+  switch (type) {
+    case "architecture_flow":
+      return "Animated Flow";
+    case "before_after":
+      return "Naive vs. Engineered";
+    case "sequence_timeline":
+      return "Sequence Waterfall";
+    case "state_cells":
+      return "State Inspector";
+    case "interactive_lab":
+      return "Interactive Lab";
+    case "decision_matrix":
+      return "Trade-Off Matrix";
+  }
+}
+
+function renderVisualBody(spec: VisualSpec, compact: boolean): React.ReactNode {
+  switch (spec.type) {
+    case "architecture_flow":
+      return <ArchitectureFlowPlayer spec={spec} compact={compact} />;
+    case "before_after":
+      return <BeforeAfterTogglePlayer spec={spec} compact={compact} />;
+    case "sequence_timeline":
+      return <SequenceTimelinePlayer spec={spec} />;
+    case "state_cells":
+      return <StateCellsInspector spec={spec} />;
+    case "interactive_lab":
+      return <InteractiveLabCard spec={spec} />;
+    case "decision_matrix":
+      return <VisualCheatSheetCard spec={spec} />;
+  }
+}
+
+/**
+ * Unified inline Visual Card with 1-tap `Focus` Fullscreen KodeKloud Modal
+ * and strict `data-no-card-swipe="true"` touch isolation.
+ */
+export function VisualRenderer({ spec }: VisualRendererProps) {
+  const [fullscreenOpen, setFullscreenOpen] = useState(false);
+
+  useEffect(() => {
+    if (!fullscreenOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setFullscreenOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fullscreenOpen]);
+
+  return (
+    <>
+      <section
+        data-no-card-swipe="true"
+        className="my-7 rounded-2xl border p-4 sm:p-5 space-y-3.5"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-0.5 min-w-0">
+            <div
+              className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider"
+              style={{
+                color: "var(--accent-curiosity)",
+                fontFamily: "var(--font-heading), sans-serif",
+              }}
+            >
+              <Layers className="w-3 h-3" />
+              {getTypeLabel(spec.type)}
+            </div>
+            <h4
+              className="text-sm sm:text-base font-extrabold leading-snug"
+              style={{ fontFamily: "var(--font-heading), sans-serif" }}
+            >
+              {spec.title}
+            </h4>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setFullscreenOpen(true)}
+            aria-label={`Expand ${spec.title} fullscreen`}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold shrink-0 cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            <Maximize2 className="w-3 h-3" />
+            Focus
+          </button>
+        </div>
+
+        {renderVisualBody(spec, true)}
+      </section>
+
+      {fullscreenOpen && (
+        <div
+          data-no-card-swipe="true"
+          onClick={() => setFullscreenOpen(false)}
+          role="presentation"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-6 cursor-pointer"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={spec.title}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[92dvh] overflow-y-auto rounded-3xl border p-5 sm:p-7 shadow-2xl space-y-4 cursor-default"
+            style={{
+              backgroundColor: "var(--bg-card)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div
+                  className="text-[11px] font-extrabold uppercase tracking-wider"
+                  style={{
+                    color: "var(--accent-curiosity)",
+                    fontFamily: "var(--font-heading), sans-serif",
+                  }}
+                >
+                  {getTypeLabel(spec.type)} · Focus Mode
+                </div>
+                <h3
+                  className="text-lg sm:text-xl font-extrabold leading-snug mt-0.5"
+                  style={{ fontFamily: "var(--font-heading), sans-serif" }}
+                >
+                  {spec.title}
+                </h3>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setFullscreenOpen(false)}
+                aria-label="Close fullscreen visual"
+                className="p-2 rounded-full border cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {renderVisualBody(spec, false)}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+</file>
+
+<file path="tests/visual-dsl-and-parser.test.ts" action="update">
+import { describe, it, expect } from "vitest";
+import {
+  parseAndValidateVisualSpec,
+  summarizeVisualSpecForLike,
+} from "@/lib/visual-schema";
+import { parseVisualStoryBlocks } from "@/lib/reader-engine";
+import { buildStage2BatchPrompt } from "@/lib/llm-pipeline";
+
+const FENCE = "`".repeat(3);
+
+describe("Milestone 10 — KodeKloud Visual DSL Validators & Fault Isolation (Plan 10 TEST-1)", () => {
+  it("UC-1 & EC-2: validates all 6 visual specs, tolerates code fences & trailing commas, and summarizes for Likes", () => {
+    const fencedFlow = [
+      `${FENCE}json`,
+      `{
+        "type": "architecture_flow",
+        "title": "Write-Ahead Log Group Commit",
+        "zones": [{"id": "mem", "label": "RAM"}, {"id": "disk", "label": "NVMe"}],
+        "nodes": [
+          {"id": "tx", "label": "Client Tx", "icon": "client", "zoneId": "mem"},
+          {"id": "wal", "label": "WAL Buffer", "icon": "cache", "zoneId": "mem"},
+          {"id": "ssd", "label": "NVMe Segment", "icon": "disk", "zoneId": "disk"},
+        ],
+        "edges": [{"from": "tx", "to": "wal", "label": "Append"}, {"from": "wal", "to": "ssd", "label": "fsync"}],
+        "frames": [
+          {
+            "title": "Batching",
+            "caption": "Concurrent transactions coalesce into one RAM buffer.",
+            "activeNodes": ["tx", "wal"],
+            "nodeStates": {"wal": "active"},
+            "packets": [{"from": "tx", "to": "wal", "label": "Tx1..4", "color": "curiosity"}],
+          }
+        ]
+      }`,
+      FENCE,
+    ].join("\n");
+
+    const flow = parseAndValidateVisualSpec(fencedFlow);
+    expect(flow?.type).toBe("architecture_flow");
+    if (flow?.type === "architecture_flow") {
+      expect(flow.nodes).toHaveLength(3);
+      expect(flow.frames.at(0)?.packets).toHaveLength(1);
+      expect(summarizeVisualSpecForLike(flow)).toContain("Write-Ahead Log");
+    }
+
+    const beforeAfter = parseAndValidateVisualSpec(
+      JSON.stringify({
+        type: "before_after",
+        title: "Random Page Writes vs Sequential WAL",
+        naive: {
+          title: "Random B-Tree Flush",
+          nodes: [
+            { id: "a", label: "Writer", icon: "server" },
+            { id: "b", label: "Scattered Pages", icon: "disk" },
+          ],
+          edges: [{ from: "a", to: "b" }],
+          frames: [
+            { title: "Stall", caption: "IOPS bottleneck", activeNodes: ["b"] },
+          ],
+        },
+        engineered: {
+          title: "Sequential Log + MemTable",
+          nodes: [
+            { id: "a", label: "Writer", icon: "server" },
+            { id: "b", label: "Append Log", icon: "disk" },
+          ],
+          edges: [{ from: "a", to: "b" }],
+          frames: [
+            {
+              title: "Fast",
+              caption: "0.2ms sequential append",
+              activeNodes: ["b"],
+            },
+          ],
+        },
+      })
+    );
+    expect(beforeAfter?.type).toBe("before_after");
+
+    const seq = parseAndValidateVisualSpec(
+      JSON.stringify({
+        type: "sequence_timeline",
+        title: "Raft Quorum Write",
+        actors: [
+          { id: "c", label: "Client" },
+          { id: "l", label: "Leader" },
+          { id: "f", label: "Follower" },
+        ],
+        steps: [
+          {
+            from: "c",
+            to: "l",
+            label: "SET k=1",
+            kind: "request",
+            note: "Propose",
+          },
+          {
+            from: "l",
+            to: "f",
+            label: "AppendEntries",
+            kind: "request",
+            note: "Replicate",
+          },
+          {
+            from: "f",
+            to: "l",
+            label: "ACK",
+            kind: "response",
+            note: "Quorum met",
+          },
+        ],
+      })
+    );
+    expect(seq?.type).toBe("sequence_timeline");
+
+    const cells = parseAndValidateVisualSpec(
+      JSON.stringify({
+        type: "state_cells",
+        title: "Ring Buffer Pointers",
+        frames: [
+          {
+            title: "Enqueue",
+            caption: "Tail advances by 1 slot",
+            cells: [
+              { label: "0", value: "MsgA", state: "mastery", pointer: "head" },
+              { label: "1", value: "MsgB", state: "active", pointer: "tail" },
+            ],
+          },
+        ],
+      })
+    );
+    expect(cells?.type).toBe("state_cells");
+
+    const lab = parseAndValidateVisualSpec(
+      JSON.stringify({
+        type: "interactive_lab",
+        title: "Queueing Latency Cliff (M/M/1)",
+        caption: "Drag utilization toward 95% to see p99 explode.",
+        model: "queue_latency",
+        sliders: [
+          {
+            id: "utilization",
+            label: "Server Utilization",
+            min: 10,
+            max: 98,
+            step: 1,
+            defaultValue: 70,
+            unit: "%",
+          },
+        ],
+      })
+    );
+    expect(lab?.type).toBe("interactive_lab");
+
+    const matrix = parseAndValidateVisualSpec(
+      JSON.stringify({
+        type: "decision_matrix",
+        title: "B+Tree vs LSM-Tree",
+        columns: ["B+Tree", "LSM-Tree"],
+        rows: [
+          {
+            criterion: "Write Amplification",
+            values: ["High", "Low"],
+            winnerIndex: 1,
+          },
+          {
+            criterion: "Point Read Latency",
+            values: ["Predictable", "Bloom-assisted"],
+            winnerIndex: 0,
+          },
+        ],
+        takeaway: "Pick LSM-Trees for write-heavy telemetry ingestion.",
+      })
+    );
+    expect(matrix?.type).toBe("decision_matrix");
+  });
+
+  it("UC-2 & EC-1: extracts inline :::visual blocks while fault-isolating broken JSON and preserving sequential paragraphIndex", () => {
+    const markdown = [
+      "Opening setup paragraph zero.",
+      "",
+      ":::visual",
+      JSON.stringify({
+        type: "state_cells",
+        title: "Valid Visual",
+        frames: [
+          {
+            title: "F1",
+            caption: "Cap",
+            cells: [{ label: "Page 0", value: "Clean", state: "idle" }],
+          },
+        ],
+      }),
+      ":::",
+      "",
+      "### Sub-Heading After Visual",
+      "",
+      "Paragraph one after first visual.",
+      "",
+      ":::visual",
+      "{ broken json that did not close properly...",
+      ":::",
+      "",
+      "Paragraph two after skipped broken visual.",
+    ].join("\n");
+
+    const blocks = parseVisualStoryBlocks(markdown);
+    expect(blocks.map((b) => b.type)).toEqual([
+      "paragraph",
+      "visual",
+      "heading",
+      "paragraph",
+      "paragraph",
+    ]);
+
+    const paragraphs = blocks.filter((b) => b.type === "paragraph");
+    expect(paragraphs.map((p) => p.paragraphIndex)).toEqual();
+  });
+
+  it("UC-3: includes inline :::visual KodeKloud instructions in Stage 2 batch prompt", () => {
+    const prompt = buildStage2BatchPrompt({
+      pathTitle: "GPU Systems",
+      targetOutcome: "FlashAttention",
+      completedTitles: [],
+      targetNodes: [
+        {
+          nodeKey: "ep_01",
+          microTitle: "SRAM Tiling",
+          coreConcept: "Memory hierarchy",
+          intrigueQuestion: "Why is attention HBM-bound?",
+        },
+      ],
+    });
+    expect(prompt).toContain(":::visual");
+    expect(prompt).toContain("before_after");
+    expect(prompt).toContain("architecture_flow");
+    expect(prompt).toContain("sequence_timeline");
+  });
+});
+</file>
+
+<file path="tests/visual-players-and-math.test.ts" action="create">
+import { describe, it, expect } from "vitest";
+import type { LocalConceptNode } from "@/lib/db";
+import { computeFlowVisualLayout } from "@/lib/visual-layout";
+import { evaluateLabModel } from "@/lib/visual-lab-math";
+import { resolveMiniDagNeighbors } from "@/components/visuals/MiniDagContextStrip";
+
+describe("Milestone 11 — Dagre Responsive Layout, Parametric Lab Math & Mini-DAG Context (Plan 11 TEST-1)", () => {
+  it("UC-1: computes valid TB (mobile) and LR (desktop) Dagre coordinates, zone boxes, and SVG paths", () => {
+    const base = {
+      nodes: [
+        { id: "c", label: "Client", icon: "client" as const, zoneId: "edge" },
+        { id: "s", label: "API Server", icon: "server" as const, zoneId: "core" },
+        { id: "d", label: "NVMe WAL", icon: "disk" as const, zoneId: "core" },
+      ],
+      edges: [
+        { from: "c", to: "s", label: "RPC" },
+        { from: "s", to: "d", label: "fsync" },
+      ],
+      zones: [
+        { id: "edge", label: "Edge" },
+        { id: "core", label: "Storage Node" },
+      ],
+    };
+
+    const mobileTB = computeFlowVisualLayout({ ...base, direction: "TB" });
+    const desktopLR = computeFlowVisualLayout({ ...base, direction: "LR" });
+
+    expect(mobileTB.nodes).toHaveLength(3);
+    expect(mobileTB.edges).toHaveLength(2);
+    expect(mobileTB.zones).toHaveLength(2);
+    expect(mobileTB.edges.at(0)?.pathD).toMatch(/^M \d+ \d+ Q/);
+
+    // Desktop LR should be wider than tall relative to mobile TB
+    expect(desktopLR.width).toBeGreaterThan(mobileTB.width);
+  });
+
+  it("UC-3 & EC-2: evaluates queue_latency asymptote safely and proves 4-node quorum wastes a server", () => {
+    const cliff = evaluateLabModel(
+      "queue_latency",
+      [
+        {
+          id: "u",
+          label: "Utilization",
+          min: 10,
+          max: 100,
+          step: 1,
+          defaultValue: 99,
+          unit: "%",
+        },
+      ],
+      { u: 100 }
+    );
+    expect(cliff.metrics.every((m) => !m.valueText.includes("NaN"))).toBe(true);
+    expect(cliff.metrics.every((m) => !m.valueText.includes("Infinity"))).toBe(
+      true
+    );
+    expect(cliff.insight.toLowerCase()).toContain("latency cliff");
+
+    const q4 = evaluateLabModel(
+      "quorum",
+      [
+        {
+          id: "n",
+          label: "Cluster Size",
+          min: 3,
+          max: 9,
+          step: 1,
+          defaultValue: 4,
+        },
+      ],
+      { n: 4 }
+    );
+    expect(q4.insight).toContain("wastes a server");
+  });
+
+  it("UC-4: resolves incoming prerequisites and outgoing dependent nodes for Stage 1 MiniDagContextStrip", () => {
+    const now = "2026-12-13T14:00:00.000Z";
+    const nodes: LocalConceptNode[] = [
+      {
+        id: "1",
+        nodeKey: "ep_01",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Prereq",
+        coreConcept: "C1",
+        intrigueQuestion: "Q1?",
+        prerequisites: [],
+        status: "completed",
+        hasContent: true,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "2",
+        nodeKey: "ep_02",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Current",
+        coreConcept: "C2",
+        intrigueQuestion: "Q2?",
+        prerequisites: ["ep_01"],
+        status: "unlocked",
+        hasContent: true,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+      {
+        id: "3",
+        nodeKey: "ep_03",
+        userId: "u1",
+        pathId: "p1",
+        microTitle: "Child",
+        coreConcept: "C3",
+        intrigueQuestion: "Q3?",
+        prerequisites: ["ep_02"],
+        status: "locked",
+        hasContent: false,
+        lastParagraphIndex: 0,
+        updatedAt: now,
+      },
+    ];
+
+    const { prereqs, unlocks } = resolveMiniDagNeighbors(nodes.at(1)!, nodes);
+    expect(prereqs.map((n) => n.nodeKey)).toEqual(["ep_01"]);
+    expect(unlocks.map((n) => n.nodeKey)).toEqual(["ep_03"]);
+  });
+});
+</file>
+
+<command cwd="." reason="TEST-1 & TEST-2: Run full Vitest suite, strict TypeScript, ESLint, and Next.js 16.5 production build">
+npm test && npx tsc --noEmit && npm run lint && npm run build
+</command>
+
+<request_files>
+  <path>plans/10-visual-dsl-schema-prompts-and-parser.md</path>
+  <path>plans/11-kodekloud-svg-animation-and-simulators.md</path>
+  <path>plans/12-visual-card-deck-feed-and-likes.md</path>
+</request_files>
+
+<patch_complete />

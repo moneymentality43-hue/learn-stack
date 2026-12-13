@@ -1,0 +1,23 @@
+Command   : npm test
+CWD       : .
+Reason    : TEST-1: Execute Vitest suite for JWT auth, tampered tokens, DAG unlocking, and cross-path nodeKey isolation
+Status    : executed
+Exit Code : 0
+Timed Out : false
+Duration  : 2299 ms
+------------------------------------------------------------
+
+> scroll-novel-learn@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/personal/scroll-novel-learn[39m
+
+ [32m✓[39m tests/foundation.test.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 712[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 1 — Custom JWT & Password Security (lib/auth.ts)[2m > [22mUC-2: hashes passwords securely and verifies matching vs non-matching inputs [33m 688[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m5 passed[39m[22m[90m (5)[39m
+[2m   Start at [22m 22:08:31
+[2m   Duration [22m 1.13s[2m (transform 42ms, setup 0ms, collect 125ms, tests 712ms, environment 0ms, prepare 69ms)[22m
+

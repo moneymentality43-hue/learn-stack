@@ -1,0 +1,75 @@
+{
+  "runId": "2026-12-12_21-37-33",
+  "timestamp": "2026-12-12T16:07:35.237Z",
+  "summary": "Fix rollback by removing protected .env creation (keeping .env.example only) and initialize Phase 1 foundation: description.md, plans/01-foundation-prisma-supabase-pwa.md, Prisma v6 schema + singleton, Supabase SSR/Browser clients, Dexie.js IndexedDB store, standalone PWA manifest + icon, and Warm Parchment / Dimmed Midnight Ink reader typography.",
+  "entries": [
+    {
+      "path": "description.md",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "plans/01-foundation-prisma-supabase-pwa.md",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "package.json",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/package.json"
+    },
+    {
+      "path": ".env.example",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "prisma/schema.prisma",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/prisma.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/supabase/client.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/supabase/server.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/db.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "public/icon.svg",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "app/manifest.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "app/globals.css",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/app/globals.css"
+    },
+    {
+      "path": "app/layout.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/app/layout.tsx"
+    }
+  ]
+}

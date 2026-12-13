@@ -1,0 +1,55 @@
+Command   : npm test && npx tsc --noEmit && npm run lint && npm run build
+CWD       : .
+Reason    : TEST-1 & TEST-2: Run complete V3 Vitest suite, TypeScript check, ESLint, and Next.js 16.5 production build
+Status    : executed
+Exit Code : 1
+Timed Out : false
+Duration  : 1832 ms
+------------------------------------------------------------
+
+> scroll-novel-learn@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/personal/scroll-novel-learn[39m
+
+ [32m✓[39m tests/batch-picker-topological.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 2[2mms[22m[39m
+ [31m❯[39m tests/visual-dsl-and-parser.test.ts [2m([22m[2m3 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[32m 9[2mms[22m[39m
+   [32m✓[39m Milestone 10 — KodeKloud Visual DSL Validators & Fault Isolation (Plan 10 TEST-1)[2m > [22mUC-1 & EC-2: validates all 6 visual specs, tolerates code fences & trailing commas, and summarizes for Likes[32m 2[2mms[22m[39m
+[31m   [31m×[31m Milestone 10 — KodeKloud Visual DSL Validators & Fault Isolation (Plan 10 TEST-1)[2m > [22mUC-2 & EC-1: extracts inline :::visual blocks while fault-isolating broken JSON and preserving sequential paragraphIndex[39m[32m 5[2mms[22m[39m
+[31m     → expected [ +0, 1, 2 ] to deeply equal undefined[39m
+   [32m✓[39m Milestone 10 — KodeKloud Visual DSL Validators & Fault Isolation (Plan 10 TEST-1)[2m > [22mUC-3: includes inline :::visual KodeKloud instructions in Stage 2 batch prompt[32m 0[2mms[22m[39m
+ [32m✓[39m tests/visual-integration-and-likes.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 16[2mms[22m[39m
+ [32m✓[39m tests/visual-players-and-math.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m tests/visual-dsl-and-parser.test.ts[2m > [22mMilestone 10 — KodeKloud Visual DSL Validators & Fault Isolation (Plan 10 TEST-1)[2m > [22mUC-2 & EC-1: extracts inline :::visual blocks while fault-isolating broken JSON and preserving sequential paragraphIndex
+[31m[1mAssertionError[22m: expected [ +0, 1, 2 ] to deeply equal undefined[39m
+
+[32m- Expected:[39m 
+undefined
+
+[31m+ Received:[39m 
+[
+  0,
+  1,
+  2,
+]
+
+[36m [2m❯[22m tests/visual-dsl-and-parser.test.ts:[2m217:53[22m[39m
+    [90m215| [39m
+    [90m216| [39m    [35mconst[39m paragraphs [33m=[39m blocks[33m.[39m[34mfilter[39m((b) [33m=>[39m b[33m.[39mtype [33m===[39m [32m"paragraph"[39m)[33m;[39m
+    [90m217| [39m    [34mexpect[39m(paragraphs[33m.[39m[34mmap[39m((p) [33m=>[39m p[33m.[39mparagraphIndex))[33m.[39m[34mtoEqual[39m()[33m;[39m
+    [90m   | [39m                                                    [31m^[39m
+    [90m218| [39m  })[33m;[39m
+    [90m219| [39m
+
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m3 passed[39m[22m[90m (4)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m7 passed[39m[22m[90m (8)[39m
+[2m   Start at [22m 15:16:40
+[2m   Duration [22m 563ms[2m (transform 357ms, setup 0ms, collect 656ms, tests 38ms, environment 1ms, prepare 321ms)[22m
+

@@ -1,0 +1,84 @@
+{
+  "runId": "2026-12-13_11-31-11",
+  "timestamp": "2026-12-13T06:01:13.488Z",
+  "summary": "Implement Milestone 7 (Plan 07):\n1. Upgrade prisma/schema.prisma with CardStage enum, ConceptNode.currentStage & currentQuestionIndex, Episode.questions JSON, QuestionResponse model, and LikedItem model.\n2. Upgrade Dexie ScrollLearnDB in lib/db.ts to version(4) indexing userId across all user stores (fixing live SchemaError) and adding questionResponses, likedItems, and normalizeEpisodeQuestions fallback.\n3. Overhaul lib/llm-pipeline.ts Stage 1 & Stage 2 prompts to Principal Engineer & Applied Scientist standards (neutral concept titles, curiosity via real-world applications/experiments, dynamic 0-4 ab_misconception + complex_application questions) and update parseStage2Episodes.\n4. Extend lib/sync-merge.ts, lib/prisma-sync-store.ts, lib/sync-client.ts, lib/preferences.ts, and components/PlanStudio.tsx for monotonic stage sync, QuestionResponse sync, and LikedItem sync.\n5. Update existing tests and add tests/v2-schema-prompts-sync.test.ts.",
+  "entries": [
+    {
+      "path": "prisma/schema.prisma",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/prisma/schema.prisma"
+    },
+    {
+      "path": "lib/db.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/db.ts"
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "lib/sync-merge.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/sync-merge.ts"
+    },
+    {
+      "path": "lib/prisma-sync-store.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/prisma-sync-store.ts"
+    },
+    {
+      "path": "lib/sync-client.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/sync-client.ts"
+    },
+    {
+      "path": "lib/preferences.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/preferences.ts"
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/PlanStudio.tsx"
+    },
+    {
+      "path": "tests/foundation.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/foundation.test.ts"
+    },
+    {
+      "path": "tests/auth-and-shell.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/auth-and-shell.test.ts"
+    },
+    {
+      "path": "tests/plan-studio.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/plan-studio.test.ts"
+    },
+    {
+      "path": "tests/sync-engine.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/sync-engine.test.ts"
+    },
+    {
+      "path": "tests/v2-schema-prompts-sync.test.ts",
+      "action": "create",
+      "existedBefore": false
+    }
+  ]
+}

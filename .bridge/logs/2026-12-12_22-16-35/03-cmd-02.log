@@ -1,0 +1,9 @@
+Command   : npx tsc --noEmit && npm run build
+CWD       : .
+Reason    : TEST-2: Verify strict TypeScript compilation and full Next.js 16 production build
+Status    : executed
+Exit Code : 2
+Timed Out : false
+Duration  : 2711 ms
+------------------------------------------------------------
+tests/auth-and-shell.test.ts(51,18): error TS2322: Type 'RegExpMatchArray' is not assignable to type 'string'.

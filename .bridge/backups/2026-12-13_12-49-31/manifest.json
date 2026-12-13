@@ -1,0 +1,121 @@
+{
+  "runId": "2026-12-13_12-49-31",
+  "timestamp": "2026-12-13T07:19:33.185Z",
+  "summary": "Deleted all 9 completed plans and their 9 associated test files, and cleanly rewrote description.md to summarize Current Capabilities without stale milestone checklist clutter.",
+  "entries": [
+    {
+      "path": "plans/01-foundation-prisma-supabase-pwa.md",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/01-foundation-prisma-supabase-pwa.md"
+    },
+    {
+      "path": "plans/02-auth-and-app-shell.md",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/02-auth-and-app-shell.md"
+    },
+    {
+      "path": "plans/03-plan-tab-dag-llm-studio.md",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/03-plan-tab-dag-llm-studio.md"
+    },
+    {
+      "path": "plans/04-local-first-sync-engine.md",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/04-local-first-sync-engine.md"
+    },
+    {
+      "path": "plans/05-home-and-trance-reader.md",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/05-home-and-trance-reader.md"
+    },
+    {
+      "path": "plans/06-feed-continuous-stream.md",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/06-feed-continuous-stream.md"
+    },
+    {
+      "path": "plans/07-schema-expert-prompts-and-sync.md",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/07-schema-expert-prompts-and-sync.md"
+    },
+    {
+      "path": "plans/08-tactile-card-deck-and-home-questions.md",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/08-tactile-card-deck-and-home-questions.md"
+    },
+    {
+      "path": "plans/09-amber-likes-vault-and-feed-deck.md",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/plans/09-amber-likes-vault-and-feed-deck.md"
+    },
+    {
+      "path": "tests/foundation.test.ts",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/foundation.test.ts"
+    },
+    {
+      "path": "tests/auth-and-shell.test.ts",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/auth-and-shell.test.ts"
+    },
+    {
+      "path": "tests/plan-studio.test.ts",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/plan-studio.test.ts"
+    },
+    {
+      "path": "tests/sync-engine.test.ts",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/sync-engine.test.ts"
+    },
+    {
+      "path": "tests/home-and-reader.test.ts",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/home-and-reader.test.ts"
+    },
+    {
+      "path": "tests/feed-stream.test.ts",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/feed-stream.test.ts"
+    },
+    {
+      "path": "tests/v2-schema-prompts-sync.test.ts",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/v2-schema-prompts-sync.test.ts"
+    },
+    {
+      "path": "tests/card-deck.test.ts",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/card-deck.test.ts"
+    },
+    {
+      "path": "tests/likes-and-feed-v2.test.ts",
+      "action": "delete",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/likes-and-feed-v2.test.ts"
+    },
+    {
+      "path": "description.md",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/description.md"
+    }
+  ]
+}

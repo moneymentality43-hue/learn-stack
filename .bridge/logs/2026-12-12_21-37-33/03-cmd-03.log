@@ -1,0 +1,12 @@
+Command   : npx tsc --noEmit
+CWD       : .
+Reason    : Verify zero TypeScript compilation errors across all foundation files
+Status    : executed
+Exit Code : 2
+Timed Out : false
+Duration  : 2176 ms
+------------------------------------------------------------
+lib/supabase/server.ts(15,16): error TS7006: Parameter 'cookiesToSet' implicitly has an 'any' type.
+lib/supabase/server.ts(17,37): error TS7031: Binding element 'name' implicitly has an 'any' type.
+lib/supabase/server.ts(17,43): error TS7031: Binding element 'value' implicitly has an 'any' type.
+lib/supabase/server.ts(17,50): error TS7031: Binding element 'options' implicitly has an 'any' type.
