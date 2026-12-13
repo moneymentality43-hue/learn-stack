@@ -1,0 +1,8 @@
+Command   : npm test && npx tsc --noEmit && npm run lint
+CWD       : .
+Reason    : Verify all tests, TypeScript types, and ESLint after moving prompts to prompt/
+Status    : skipped
+Exit Code : null
+Timed Out : false
+Duration  : 0 ms
+------------------------------------------------------------

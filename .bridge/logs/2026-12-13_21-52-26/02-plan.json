@@ -1,0 +1,33 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Requesting the foundational architecture docs, project config, database schema, latest plan, and top-level app shell to map out scroll-novel-learn before inspecting specific engines and UI components.",
+  "files": [],
+  "commands": [],
+  "requestedFiles": [
+    {
+      "path": "description.md"
+    },
+    {
+      "path": "AGENTS.md"
+    },
+    {
+      "path": "package.json"
+    },
+    {
+      "path": "prisma/schema.prisma"
+    },
+    {
+      "path": "plans/12-visual-card-deck-feed-and-likes.md"
+    },
+    {
+      "path": "app/page.tsx"
+    },
+    {
+      "path": "components/AppShell.tsx"
+    }
+  ],
+  "requestFullRepo": false
+}

@@ -1,0 +1,33 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Requesting the core data layer and business-logic engines in lib/ (Dexie schema, LLM pipeline, card deck/reader/feed engines, likes engine, and visual DSL schema).",
+  "files": [],
+  "commands": [],
+  "requestedFiles": [
+    {
+      "path": "lib/db.ts"
+    },
+    {
+      "path": "lib/llm-pipeline.ts"
+    },
+    {
+      "path": "lib/card-deck-engine.ts"
+    },
+    {
+      "path": "lib/reader-engine.ts"
+    },
+    {
+      "path": "lib/feed-engine.ts"
+    },
+    {
+      "path": "lib/likes-engine.ts"
+    },
+    {
+      "path": "lib/visual-schema.ts"
+    }
+  ],
+  "requestFullRepo": false
+}

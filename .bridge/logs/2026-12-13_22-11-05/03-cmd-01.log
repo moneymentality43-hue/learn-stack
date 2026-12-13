@@ -1,0 +1,30 @@
+Command   : npm test && npx tsc --noEmit && npm run lint
+CWD       : .
+Reason    : Verify all tests, TypeScript types, and ESLint pass cleanly
+Status    : executed
+Exit Code : 0
+Timed Out : false
+Duration  : 10106 ms
+------------------------------------------------------------
+
+> scroll-novel-learn@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/personal/scroll-novel-learn[39m
+
+ [32m✓[39m tests/batch-picker-topological.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 2[2mms[22m[39m
+ [32m✓[39m tests/visual-dsl-and-parser.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+ [32m✓[39m tests/visual-integration-and-likes.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 20[2mms[22m[39m
+ [32m✓[39m tests/repo-audit-hardening.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 41[2mms[22m[39m
+ [32m✓[39m tests/visual-players-and-math.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m5 passed[39m[22m[90m (5)[39m
+[2m      Tests [22m [1m[32m12 passed[39m[22m[90m (12)[39m
+[2m   Start at [22m 22:11:09
+[2m   Duration [22m 543ms[2m (transform 293ms, setup 0ms, collect 734ms, tests 80ms, environment 1ms, prepare 423ms)[22m
+
+
+> scroll-novel-learn@0.1.0 lint
+> eslint
+

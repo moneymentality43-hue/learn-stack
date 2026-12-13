@@ -152,7 +152,11 @@ describe("Milestone 10 — Visual DSL Validators, Auto-Calibrated General Prompt
     });
     expect(stage2).toContain("Experienced Domain Practitioner");
     expect(stage2).toContain("Biotechnology Educator");
-    expect(stage2).toContain("CALIBRATION RULES (READ FIRST):");
+    expect(stage2).toContain(
+      "CALIBRATION & FIRST-PRINCIPLES RULES (READ FIRST):"
+    );
+    expect(stage2).toContain("THE INTRIGUE HOOK (DO NOT ANSWER IMMEDIATELY):");
+    expect(stage2).toContain("MANDATORY BOTTOM-UP PROGRESSION");
     expect(stage2).toContain(":::visual");
 
     // Verify LaTeX & inline code tokenization

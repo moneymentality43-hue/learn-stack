@@ -1,0 +1,19 @@
+{
+  "runId": "2026-12-13_22-03-02",
+  "timestamp": "2026-12-13T16:33:04.156Z",
+  "summary": "Update buildStage2BatchPrompt in lib/llm-pipeline.ts to use the First-Principles bottom-up episode prompt with all dynamic placeholders intact, add the new GK placeholder to parseGkSection ignoredTokens, and update Stage 2 assertions in tests/visual-dsl-and-parser.test.ts. Stage 1 blueprint prompt is untouched.",
+  "entries": [
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-dsl-and-parser.test.ts"
+    }
+  ]
+}

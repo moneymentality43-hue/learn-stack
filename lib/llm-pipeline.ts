@@ -3,6 +3,10 @@ import type {
   LocalConceptNode,
   Stage3Question,
 } from "@/lib/db";
+import { STAGE2_GK_PLACEHOLDER } from "@/prompt/stage2-episode";
+
+export { buildStage1BlueprintPrompt } from "@/prompt/stage1-blueprint";
+export { buildStage2BatchPrompt } from "@/prompt/stage2-episode";
 
 export interface BlueprintNodeSpec {
   nodeKey: string;
@@ -41,62 +45,6 @@ function firstGroup(match: RegExpMatchArray | null): string {
   if (!match) return "";
   const [, group] = match;
   return group ? group.trim() : "";
-}
-
-/**
- * Domain-general Stage 1 Blueprint Prompt that auto-calibrates depth, topic scope,
- * and notation directly from `TARGET LEARNING OUTCOME`.
- */
-export function buildStage1BlueprintPrompt(params: {
-  targetOutcome: string;
-  baselineGk: string[];
-}): string {
-  const gkBlock =
-    params.baselineGk.length > 0
-      ? [
-          "",
-          `BASELINE KNOWLEDGE ALREADY KNOWN (Do NOT create redundant modules for these): ${params.baselineGk.join(", ")}.`,
-        ].join("\n")
-      : "";
-
-  return [
-    "Act as a Master Curriculum Architect and Experienced Domain Practitioner.",
-    "",
-    `TARGET LEARNING OUTCOME: "${params.targetOutcome.trim()}"`,
-    gkBlock,
-    "",
-    "CALIBRATION RULES (READ FIRST):",
-    "Infer the learner's goal directly from TARGET LEARNING OUTCOME and calibrate depth accordingly:",
-    '- Broad/Conceptual (e.g., "understanding biotechnology"): Teach foundational intuition, core mechanisms, and how pieces connect—avoid dense academic jargon or heavy equations.',
-    '- Career/Interview/Applied (e.g., "AI engineer interview"): Prioritize standard industry syllabus topics, practical workflows, when-to-use-what trade-offs, and debugging pitfalls.',
-    '- Deep/Specialized (e.g., "CUDA kernel optimization"): Apply low-level rigor and exact mathematical formulations.',
-    "",
-    "Decompose everything required to master the outcome into a Prerequisite Directed Acyclic Graph (DAG).",
-    "",
-    "STRICT SYLLABUS RULES:",
-    "1. CLEAR, RECOGNIZABLE TITLES: Keep `pathTitle` and `microTitle` direct, standard, and domain-accurate (e.g., 'DNA Replication & Transcription', 'Bias-Variance & Regularization', 'HTTP Caching & CDNs'). No obscure jargon, clickbait, or story titles.",
-    "2. SINGLE-CONCEPT GRANULARITY: Each node covers ONE cohesive concept explainable in an 800–1,100 word (4–5 min) visual + prose guide. Split broad areas into sequential nodes.",
-    "3. STRICT PREREQUISITE DAG: `prerequisites` must list exact earlier `nodeKey` IDs that are true dependencies (`[]` for root nodes). No circular loops.",
-    '4. REAL-WORLD CURIOSITY (`intrigueQuestion`): Spark curiosity with a sharp "why/how" question about a real-world application, trade-off, or counterintuitive failure mode (no fictional stories).',
-    "5. CLEAN NOTATION: Include math/chemical/code notation ONLY when genuinely standard for the calibrated depth, formatted cleanly in LaTeX.",
-    "",
-    "Output ONLY raw valid JSON matching this schema:",
-    "{",
-    '  "calibratedPersona": "1-line role & depth chosen for this specific outcome",',
-    '  "pathTitle": "Clear, standard title for this Learning Path",',
-    '  "nodes": [',
-    "    {",
-    '      "nodeKey": "ep_01",',
-    '      "microTitle": "Clear, standard concept title",',
-    '      "coreConcept": "1-sentence clear boundary of what this module explains",',
-    '      "intrigueQuestion": "Sharp real-world application, trade-off, or debugging question?",',
-    '      "prerequisites": []',
-    "    }",
-    "  ]",
-    "}",
-  ]
-    .filter((line) => line !== "")
-    .join("\n");
 }
 
 export function parseStage1Blueprint(rawInput: string): BlueprintParseResult {
@@ -212,7 +160,6 @@ export function parseStage1Blueprint(rawInput: string): BlueprintParseResult {
 
   const inDegree = new Map<string, number>();
   const dependents = new Map<string, string[]>();
-
   for (const node of nodes) {
     inDegree.set(node.nodeKey, 0);
     dependents.set(node.nodeKey, []);
@@ -297,6 +244,7 @@ export function computeDownstreamCounts(
     }
     counts.set(n.nodeKey, visited.size);
   }
+
   return counts;
 }
 
@@ -331,6 +279,7 @@ export function computeTopologicalDepths(
   for (const n of nodes) {
     dfs(n.nodeKey);
   }
+
   return memo;
 }
 
@@ -366,113 +315,6 @@ export function pickNextNodesForBatchPrompt(
     .slice(0, limit);
 }
 
-/**
- * Domain-general Stage 2 Episode Batch Prompt that auto-calibrates depth,
- * explanation style, notation, visuals, and questions directly from `TARGET LEARNING OUTCOME`
- * (and optional `calibratedPersona` saved from Stage 1).
- */
-export function buildStage2BatchPrompt(params: {
-  pathTitle: string;
-  targetOutcome: string;
-  calibratedPersona?: string | null;
-  completedTitles: string[];
-  targetNodes: Pick<
-    LocalConceptNode,
-    "nodeKey" | "microTitle" | "coreConcept" | "intrigueQuestion"
-  >[];
-  likedExamplesPromptBlock?: string;
-}): string {
-  const personaLine = params.calibratedPersona?.trim()
-    ? `CALIBRATED PERSONA & DEPTH: ${params.calibratedPersona.trim()}`
-    : "";
-
-  const knownContext =
-    params.completedTitles.length > 0
-      ? `Prerequisite modules already covered in this Path: ${params.completedTitles.join("; ")}.`
-      : "These are foundational starting modules in this Path.";
-
-  const nodeSpecsText = params.targetNodes
-    .map(
-      (n, idx) =>
-        `${idx + 1}. NODE KEY: ${n.nodeKey}\n   CONCEPT TITLE: ${n.microTitle}\n   SCOPE: ${n.coreConcept}\n   CURIOSITY QUESTION: ${n.intrigueQuestion}`
-    )
-    .join("\n\n");
-
-  const tasteCalibrationSection = params.likedExamplesPromptBlock?.trim()
-    ? [
-        "",
-        "LEARNER TASTE & FRAMING CALIBRATION (Mirror what worked in these previously liked excerpts/visuals):",
-        params.likedExamplesPromptBlock.trim(),
-      ].join("\n")
-    : "";
-
-  return [
-    `Act as a Master Educator, Experienced Domain Practitioner, and Visual Explainer teaching "${params.pathTitle}".`,
-    `TARGET LEARNING OUTCOME: "${params.targetOutcome.trim()}"`,
-    personaLine,
-    knownContext,
-    tasteCalibrationSection,
-    "",
-    "CALIBRATION RULES (READ FIRST):",
-    "Infer the exact depth and tone directly from TARGET LEARNING OUTCOME:",
-    '- Broad/Conceptual (e.g., "understanding biotechnology"): Prioritize clear intuition, plain-English mental models, concrete analogies, and how pieces connect—avoid dense academic jargon or heavy equations.',
-    '- Career/Interview/Applied (e.g., "AI engineer interview"): Prioritize practical workflows, standard domain patterns, when-to-use-what trade-offs, and common real-world pitfalls.',
-    '- Deep/Specialized (e.g., "CUDA kernel optimization"): Apply low-level rigor, exact mechanisms, and precise mathematical formulations.',
-    "",
-    `Write complete, engaging visual + prose guides for the ${params.targetNodes.length} module(s) listed below.`,
-    "",
-    "STRICT CONTENT, VISUAL & QUESTION RULES:",
-    "1. DIRECT, ENGAGING EXPLANATION (NO FICTIONAL STORIES): Open immediately by answering the Curiosity Question with a concrete real-world example, trade-off, or mechanism. Never write fictional characters or story drama.",
-    "2. DIGESTIBLE PROSE (`---BODY---`): Write 800 to 1,100 words divided into 3 to 5 clear `### Sub-Heading` sections (<=200 words per sub-section, crisp 2–4 sentence paragraphs, sparse `**bolding**` on key terms, ZERO half-word Bionic bolding).",
-    "3. CLEAN NOTATION: Include math, chemical, or code notation ONLY when genuinely standard for the calibrated depth (use `` `inline code` `` for identifiers and clean `$...$` LaTeX for equations/symbols, explaining every term clearly).",
-    "4. INLINE INTERACTIVE VISUALS (`:::visual ... :::`):",
-    "   Embed **2** (or 1–3) clean, uncluttered `:::visual` JSON blocks directly inside `---BODY---` where visuals clarify the concept fastest (keep node labels short—2 to 4 words max, edge labels <=14 chars, and 3–5 nodes per flow so diagrams stay clean without crossing edges):",
-    "   - **Visual #1 (After the opening setup):** Use `before_after` (comparing Naive/Broken vs. Proper Mechanism) OR `architecture_flow` (3–5 animated step frames with moving packets, icons from `client|server|db|cache|queue|cpu|gpu|disk|lock|network|cloud`, and `nodeStates` from `healthy|bottleneck|failed|active`).",
-    "   - **Visual #2 (Inside a core `###` sub-section):** Choose whichever fits the domain best:",
-    '     * `sequence_timeline`: `{"type":"sequence_timeline","title":"...","actors":[{"id":"a","label":"Step A"},{"id":"b","label":"Step B"}],"steps":[{"from":"a","to":"b","label":"Signal","kind":"request|response|error|timeout","note":"Clear explanation"}]}`',
-    '     * `state_cells`: `{"type":"state_cells","title":"...","frames":[{"title":"Stage 1","caption":"...","cells":[{"label":"Item 1","value":"State","state":"idle|active|dirty|evicted|mastery","pointer":"focus"}]}]}`',
-    '     * `decision_matrix`: `{"type":"decision_matrix","title":"...","columns":["Option A","Option B"],"rows":[{"criterion":"Best For","values":["Case X","Case Y"],"winnerIndex":1}],"takeaway":"1-line practical takeaway"}`',
-    "   Wrap each visual on its own lines using exact `:::visual` and `:::` fences containing valid single-object JSON:",
-    "   :::visual",
-    '   {"type":"architecture_flow","title":"...","nodes":[{"id":"n1","label":"Input","icon":"client"},{"id":"n2","label":"Core Process","icon":"cpu"}],"edges":[{"from":"n1","to":"n2","label":"Trigger"}],"frames":[{"title":"Step 1","caption":"Clear step caption","activeNodes":["n1","n2"],"nodeStates":{"n2":"healthy"},"nodeBadges":{"n2":"Active"},"packets":[{"from":"n1","to":"n2","label":"Flow","color":"mastery"}]}]}',
-    "   :::",
-    "5. ---GK--- SECTION: Leave completely EMPTY unless 1–3 concise plain-English prerequisite definitions are genuinely needed.",
-    "6. ---TWIST--- SECTION: Share a high-value Real-World Application, Counterintuitive Edge Case, or Practical Pitfall (`TYPE: real_world_application | production_pitfall | experimental_anomaly`).",
-    "7. STAGE 3 QUESTIONS (1 to 3 MAX PER MODULE, CALIBRATED TO OUTCOME): Include `---QUESTION_1---` up to `---QUESTION_3---` choosing from:",
-    "   - `TYPE: ab_misconception` — Binary Option A vs. Option B testing a common intuitive misconception vs. how it actually works (`OPTION_A`, `RATIONALE_A`, `OPTION_B`, `RATIONALE_B`, `CORRECT: A|B`).",
-    "   - `TYPE: complex_application` — Open-ended real-world scenario, synthesis, or debugging question (`PROMPT` + `KEY_CONSIDERATIONS`).",
-    "",
-    "MODULES TO WRITE NOW:",
-    nodeSpecsText,
-    "",
-    "STRICT OUTPUT FORMAT (Use these exact delimiter tags for EVERY module; do NOT wrap the whole reply in JSON):",
-    "",
-    "===NODE: <exact nodeKey>===",
-    "---GK---",
-    "(leave blank unless 1–3 short prerequisite definitions are genuinely helpful)",
-    "---BODY---",
-    "(Opening setup, followed by inline :::visual ... ::: blocks and ### Sub-Headings totaling 800–1,100 words)",
-    "---TWIST---",
-    "TYPE: real_world_application",
-    "TEXT: (2–3 clear sentences sharing a real-world application, insight, or pitfall)",
-    "---QUESTION_1---",
-    "TYPE: ab_misconception",
-    "PROMPT: (Clear scenario testing a common misconception vs. reality)",
-    "OPTION_A: (First plausible option)",
-    "RATIONALE_A: (Clear explanation of why Option A is chosen and why it is right or a misconception)",
-    "OPTION_B: (Second plausible option)",
-    "RATIONALE_B: (Clear explanation of why Option B is chosen and why it is right or a misconception)",
-    "CORRECT: B",
-    "---QUESTION_2---",
-    "TYPE: complex_application",
-    "PROMPT: (Open-ended real-world application or synthesis question)",
-    "KEY_CONSIDERATIONS: (2–3 clear points to check after answering)",
-    "===END_NODE===",
-  ]
-    .filter((line) => line !== "")
-    .join("\n");
-}
-
 function stripInlineVisualBlocksForWordCount(markdown: string): string {
   return markdown.replace(/:::visual\b[^\n]*\n[\s\S]*?:::/gi, " ");
 }
@@ -495,9 +337,11 @@ function parseGkSection(rawGk: string): string[] {
     "(leave blank if no hard terms, or write 1 line per term)",
     "(leave blank unless 1–3 concise prerequisite definitions are genuinely needed)",
     "(leave blank unless 1–3 short prerequisite definitions are genuinely helpful)",
+    STAGE2_GK_PLACEHOLDER.toLowerCase(),
     "(empty)",
     "nil",
   ]);
+
   if (ignoredTokens.has(trimmed.toLowerCase())) {
     return [];
   }
@@ -549,7 +393,6 @@ function parseLegacyCheckSection(rawCheck: string): ClosingCheck | null {
     const letterIndex = ["A", "B", "C", "D"].indexOf(letter);
     const correctIndex =
       letterIndex >= 0 && letterIndex < options.length ? letterIndex : 0;
-
     return {
       question,
       options,
@@ -581,8 +424,8 @@ function parseSingleQuestionBlock(
     const keyConsiderations = firstGroup(
       trimmed.match(/^KEY_CONSIDERATIONS:\s*([\s\S]+)$/im)
     );
-    if (!prompt) return null;
 
+    if (!prompt) return null;
     return {
       id,
       type: "complex_application",
@@ -617,7 +460,6 @@ function parseSingleQuestionBlock(
   }
 
   const correctOption: "A" | "B" = correctLetter === "B" ? "B" : "A";
-
   return {
     id,
     type: "ab_misconception",
@@ -761,7 +603,6 @@ export function parseStage2Episodes(
       ? parseTwistSection(twistRaw)
       : { twistType: "real_world_application", twistCallout: "" };
     const closingCheck = checkRaw ? parseLegacyCheckSection(checkRaw) : null;
-
     const finalQuestions =
       parsedQuestions.length > 0
         ? parsedQuestions

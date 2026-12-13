@@ -1,0 +1,39 @@
+{
+  "runId": "2026-12-13_22-08-49",
+  "timestamp": "2026-12-13T16:38:50.906Z",
+  "summary": "Retry moving all LLM prompts into prompt/ (stage1-blueprint.ts, stage2-episode.ts, liked-taste.ts, index.ts) with unambiguous context for the parseGkSection patch in lib/llm-pipeline.ts.",
+  "entries": [
+    {
+      "path": "prompt/stage1-blueprint.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "prompt/stage2-episode.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "prompt/liked-taste.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "prompt/index.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "lib/likes-engine.ts",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/likes-engine.ts"
+    }
+  ]
+}

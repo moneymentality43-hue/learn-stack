@@ -1,0 +1,15 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Requesting the core UI surfaces (HomeHub, CardDeckReader, FeedStream, PlanStudio, and VisualRenderer) to understand the rendering, gesture handling, and state transitions across tabs.
+</summary>
+
+<request_files>
+  <path>components/HomeHub.tsx</path>
+  <path>components/CardDeckReader.tsx</path>
+  <path>components/FeedStream.tsx</path>
+  <path>components/PlanStudio.tsx</path>
+  <path>components/visuals/VisualRenderer.tsx</path>
+</request_files>
+
+<patch_complete />

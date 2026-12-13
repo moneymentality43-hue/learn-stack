@@ -1,0 +1,17 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Requesting the core data layer and business-logic engines in lib/ (Dexie schema, LLM pipeline, card deck/reader/feed engines, likes engine, and visual DSL schema).
+</summary>
+
+<request_files>
+  <path>lib/db.ts</path>
+  <path>lib/llm-pipeline.ts</path>
+  <path>lib/card-deck-engine.ts</path>
+  <path>lib/reader-engine.ts</path>
+  <path>lib/feed-engine.ts</path>
+  <path>lib/likes-engine.ts</path>
+  <path>lib/visual-schema.ts</path>
+</request_files>
+
+<patch_complete />

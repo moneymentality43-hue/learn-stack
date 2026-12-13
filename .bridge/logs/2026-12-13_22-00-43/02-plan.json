@@ -1,0 +1,18 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Requesting the parser and repo-audit test files to check existing assertions on buildStage2BatchPrompt and parseGkSection before updating lib/llm-pipeline.ts.",
+  "files": [],
+  "commands": [],
+  "requestedFiles": [
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts"
+    },
+    {
+      "path": "tests/repo-audit-hardening.test.ts"
+    }
+  ],
+  "requestFullRepo": false
+}
