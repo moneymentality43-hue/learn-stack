@@ -1,0 +1,8 @@
+Command   : npm test && npx tsc --noEmit && npm run lint
+CWD       : .
+Reason    : Run unit tests, TypeScript typecheck, and ESLint to verify prompt upgrade and Markdown list/table rendering
+Status    : skipped
+Exit Code : null
+Timed Out : false
+Duration  : 0 ms
+------------------------------------------------------------

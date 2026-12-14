@@ -1,0 +1,30 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Requesting TranceReader.tsx and Stage 2 rendering code in CardDeckReader.tsx and FeedStream.tsx to check how bullet lists, numbered steps, tables, and block LaTeX will render before updating prompt/stage2-episode.ts.",
+  "files": [],
+  "commands": [],
+  "requestedFiles": [
+    {
+      "path": "components/TranceReader.tsx"
+    },
+    {
+      "path": "components/CardDeckReader.tsx",
+      "startLine": 1,
+      "endLine": 120
+    },
+    {
+      "path": "components/CardDeckReader.tsx",
+      "startLine": 450,
+      "endLine": 650
+    },
+    {
+      "path": "components/FeedStream.tsx",
+      "startLine": 450,
+      "endLine": 650
+    }
+  ],
+  "requestFullRepo": false
+}

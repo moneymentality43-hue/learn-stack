@@ -156,8 +156,36 @@ describe("Milestone 10 — Visual DSL Validators, Auto-Calibrated General Prompt
       "CALIBRATION & FIRST-PRINCIPLES RULES (READ FIRST):"
     );
     expect(stage2).toContain("THE INTRIGUE HOOK (DO NOT ANSWER IMMEDIATELY):");
-    expect(stage2).toContain("MANDATORY BOTTOM-UP PROGRESSION");
+    expect(stage2).toContain("MANDATORY 4-STAGE BOTTOM-UP PROGRESSION");
+    expect(stage2).toContain("DYNAMIC FORMAT-BY-FUNCTION");
     expect(stage2).toContain(":::visual");
+
+    // Verify dynamic Format-by-Function blocks (lists + micro-table) preserve line breaks
+    const structuredBlocks = parseVisualStoryBlocks(
+      [
+        "Lead-in framing sentence.",
+        "- **TTL:** Prevents routing loops",
+        "- **CIDR:** Compact prefix notation",
+        "",
+        "1. Client sends SYN",
+        "2. Server replies SYN-ACK",
+        "",
+        "| Field | Bits |",
+        "|---|---|",
+        "| Port | 16 |",
+      ].join("\n")
+    );
+    const structuredParagraphs = structuredBlocks.filter(
+      (b) => b.type === "paragraph"
+    );
+    expect(structuredParagraphs).toHaveLength(4);
+    expect(structuredParagraphs.at(1)?.text).toContain("\n- **CIDR:**");
+    expect(structuredParagraphs.at(2)?.text).toContain(
+      "\n2. Server replies SYN-ACK"
+    );
+    expect(structuredParagraphs.at(3)?.text).toContain(
+      "| Field | Bits |\n|---|---|\n| Port | 16 |"
+    );
 
     // Verify LaTeX & inline code tokenization
     expect(humanizeLatexString("\\text{CO}_2 + O(N \\log N)")).toBe(

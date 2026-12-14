@@ -1,0 +1,22 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Requesting the Stage 2 section rendering slices in FeedStream.tsx and CardDeckReader.tsx to check how paragraphs are rendered and liked.",
+  "files": [],
+  "commands": [],
+  "requestedFiles": [
+    {
+      "path": "components/FeedStream.tsx",
+      "startLine": 650,
+      "endLine": 730
+    },
+    {
+      "path": "components/CardDeckReader.tsx",
+      "startLine": 1050,
+      "endLine": 1220
+    }
+  ],
+  "requestFullRepo": false
+}

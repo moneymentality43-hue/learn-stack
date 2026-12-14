@@ -1,0 +1,43 @@
+{
+  "runId": "2026-12-14_10-09-05",
+  "timestamp": "2026-12-14T04:39:07.297Z",
+  "summary": "Apply the upgraded Format-by-Function + Proportional 4-Stage Bottom-Up prompt in prompt/stage2-episode.ts, update lib/reader-engine.ts with action=\"update\", add StoryParagraphBlock rendering in TranceReader/CardDeckReader/FeedStream, and update tests/visual-dsl-and-parser.test.ts using .at() indexing.",
+  "entries": [
+    {
+      "path": "prompt/stage2-episode.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/prompt/stage2-episode.ts"
+    },
+    {
+      "path": "lib/reader-engine.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/reader-engine.ts"
+    },
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/components/TranceReader.tsx"
+    },
+    {
+      "path": "components/CardDeckReader.tsx",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/components/CardDeckReader.tsx"
+    },
+    {
+      "path": "components/FeedStream.tsx",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/components/FeedStream.tsx"
+    },
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-dsl-and-parser.test.ts"
+    }
+  ]
+}

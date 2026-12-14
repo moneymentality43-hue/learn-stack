@@ -53,7 +53,10 @@ import { enqueueSyncMutations } from "@/lib/sync-client";
 import { EmeraldCheckStamp } from "@/components/EmeraldCheckStamp";
 import { GkSlideCard } from "@/components/GkSlideCard";
 import { LikeableBlock } from "@/components/LikeableBlock";
-import { renderInlineBold } from "@/components/TranceReader";
+import {
+  renderInlineBold,
+  StoryParagraphBlock,
+} from "@/components/TranceReader";
 import { VisualRenderer } from "@/components/visuals/VisualRenderer";
 import { MiniDagContextStrip } from "@/components/visuals/MiniDagContextStrip";
 
@@ -671,9 +674,10 @@ function FeedCardDeckSurface({
                         >
                           {item.heading && <h3>{item.heading}</h3>}
                           {item.paragraphs.map((p) => (
-                            <p key={p.paragraphIndex}>
-                              {renderInlineBold(p.text)}
-                            </p>
+                            <StoryParagraphBlock
+                              key={p.paragraphIndex}
+                              text={p.text}
+                            />
                           ))}
                         </LikeableBlock>
                       )}

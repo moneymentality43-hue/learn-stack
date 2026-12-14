@@ -25,7 +25,6 @@ export function pickNextLessonForPath(
   preferredNodeId?: string | null
 ): NextLessonSelection {
   const downstream = computeDownstreamCounts(nodes);
-
   const unlockedAll = nodes.filter(
     (n) => n.status === "unlocked" || n.status === "in_progress"
   );
@@ -114,6 +113,16 @@ export function sanitizeAntiBionicBold(markdown: string): string {
     .replace(/([A-Za-z]+)\*\*([A-Za-z]+)\*\*/g, "$1$2");
 }
 
+type ProseLineKind = "prose" | "bullet" | "ordered" | "table" | "quote";
+
+function classifyProseLine(line: string): ProseLineKind {
+  if (/^[-*•]\s+/.test(line)) return "bullet";
+  if (/^\d+\.\s+/.test(line)) return "ordered";
+  if (/^\|.*\|$/.test(line)) return "table";
+  if (/^>\s?/.test(line)) return "quote";
+  return "prose";
+}
+
 function appendProseChunkBlocks(
   proseChunk: string,
   target: VisualStoryBlock[],
@@ -129,18 +138,21 @@ function appendProseChunkBlocks(
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
-
     if (lines.length === 0) continue;
 
-    let paragraphBuffer: string[] = [];
+    let buffer: string[] = [];
+    let bufferKind: ProseLineKind | null = null;
+
     const flushBuffer = () => {
-      if (paragraphBuffer.length > 0) {
+      if (buffer.length > 0) {
+        const joiner = bufferKind === "prose" ? " " : "\n";
         target.push({
           type: "paragraph",
-          text: paragraphBuffer.join(" "),
+          text: buffer.join(joiner),
           paragraphIndex: counters.paragraphIndex++,
         });
-        paragraphBuffer = [];
+        buffer = [];
+        bufferKind = null;
       }
     };
 
@@ -152,9 +164,15 @@ function appendProseChunkBlocks(
         if (headingText) {
           target.push({ type: "heading", text: headingText.trim() });
         }
-      } else {
-        paragraphBuffer.push(line);
+        continue;
       }
+
+      const lineKind = classifyProseLine(line);
+      if (bufferKind !== null && bufferKind !== lineKind) {
+        flushBuffer();
+      }
+      bufferKind = lineKind;
+      buffer.push(line);
     }
 
     flushBuffer();

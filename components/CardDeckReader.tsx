@@ -61,7 +61,10 @@ import { EmeraldCheckStamp } from "@/components/EmeraldCheckStamp";
 import { GkSlideCard } from "@/components/GkSlideCard";
 import { LikeableBlock } from "@/components/LikeableBlock";
 import { Stage3QuestionCard } from "@/components/Stage3QuestionCard";
-import { renderInlineBold } from "@/components/TranceReader";
+import {
+  renderInlineBold,
+  StoryParagraphBlock,
+} from "@/components/TranceReader";
 import { VisualRenderer } from "@/components/visuals/VisualRenderer";
 import { MiniDagContextStrip } from "@/components/visuals/MiniDagContextStrip";
 
@@ -1204,12 +1207,11 @@ export function CardDeckReader({
                         >
                           {item.heading && <h3>{item.heading}</h3>}
                           {item.paragraphs.map((p) => (
-                            <p
+                            <StoryParagraphBlock
                               key={p.paragraphIndex}
-                              data-paragraph-index={p.paragraphIndex}
-                            >
-                              {renderInlineBold(p.text)}
-                            </p>
+                              text={p.text}
+                              paragraphIndex={p.paragraphIndex}
+                            />
                           ))}
                         </LikeableBlock>
                       )}

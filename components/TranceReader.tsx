@@ -151,3 +151,178 @@ export function renderInlineBold(text: string): React.ReactNode {
     return <React.Fragment key={idx}>{tok.value}</React.Fragment>;
   });
 }
+
+function parseMarkdownTable(
+  lines: string[]
+): { headers: string[]; rows: string[][] } | null {
+  if (lines.length < 3) return null;
+  const splitRow = (row: string) =>
+    row
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+
+  const [headerLine, separatorLine, ...bodyLines] = lines;
+  if (!headerLine || !separatorLine) return null;
+  const sepCells = splitRow(separatorLine);
+  if (
+    sepCells.length === 0 ||
+    !sepCells.every((c) => /^:?-{2,}:?$/.test(c))
+  ) {
+    return null;
+  }
+
+  const headers = splitRow(headerLine);
+  const rows = bodyLines.map(splitRow).filter((r) => r.length > 0);
+  if (headers.length === 0 || rows.length === 0) return null;
+  return { headers, rows };
+}
+
+export function StoryParagraphBlock({
+  text,
+  paragraphIndex,
+}: {
+  text: string;
+  paragraphIndex?: number;
+}) {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) return null;
+
+  const dataAttr =
+    typeof paragraphIndex === "number"
+      ? { "data-paragraph-index": paragraphIndex }
+      : {};
+
+  // Bullet list
+  if (lines.every((l) => /^[-*•]\s+/.test(l))) {
+    return (
+      <ul
+        {...dataAttr}
+        className="my-4 space-y-2 pl-5 list-disc marker:text-[var(--accent-curiosity)]"
+      >
+        {lines.map((line, i) => (
+          <li key={i} className="leading-relaxed">
+            {renderInlineBold(line.replace(/^[-*•]\s+/, ""))}
+          </li>
+        ))}
+      </ul>
+    );
+  }
+
+  // Numbered steps
+  if (lines.every((l) => /^\d+\.\s+/.test(l))) {
+    return (
+      <ol
+        {...dataAttr}
+        className="my-4 space-y-2.5 pl-5 list-decimal marker:font-bold marker:text-[var(--accent-curiosity)]"
+      >
+        {lines.map((line, i) => (
+          <li key={i} className="leading-relaxed">
+            {renderInlineBold(line.replace(/^\d+\.\s+/, ""))}
+          </li>
+        ))}
+      </ol>
+    );
+  }
+
+  // Compact Markdown micro-table
+  if (lines.every((l) => /^\|.*\|$/.test(l))) {
+    const parsed = parseMarkdownTable(lines);
+    if (parsed) {
+      return (
+        <div
+          {...dataAttr}
+          data-no-card-swipe="true"
+          className="my-5 overflow-x-auto rounded-xl border"
+          style={{
+            borderColor: "var(--border-subtle)",
+            backgroundColor: "var(--bg-canvas)",
+          }}
+        >
+          <table className="w-full text-left text-sm border-collapse">
+            <thead>
+              <tr
+                className="border-b"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                {parsed.headers.map((h, i) => (
+                  <th
+                    key={i}
+                    className="px-3 py-2 font-bold text-xs uppercase tracking-wider"
+                    style={{
+                      color: "var(--text-muted)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    {renderInlineBold(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {parsed.rows.map((row, rIdx) => (
+                <tr
+                  key={rIdx}
+                  className="border-b last:border-b-0"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  {parsed.headers.map((_, cIdx) => (
+                    <td key={cIdx} className="px-3 py-2 align-top">
+                      {renderInlineBold(row.at(cIdx) ?? "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+  }
+
+  // Blockquote / compact callout
+  if (lines.every((l) => /^>\s?/.test(l))) {
+    const quoteText = lines.map((l) => l.replace(/^>\s?/, "")).join(" ");
+    return (
+      <blockquote
+        {...dataAttr}
+        className="my-4 pl-4 pr-3 py-2.5 rounded-r-xl border-l-4 text-[0.95em] leading-relaxed"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderLeftColor: "var(--accent-curiosity)",
+        }}
+      >
+        {renderInlineBold(quoteText)}
+      </blockquote>
+    );
+  }
+
+  // Standalone display math block ($$...$$)
+  const trimmed = text.trim();
+  if (
+    trimmed.startsWith("$$") &&
+    trimmed.endsWith("$$") &&
+    trimmed.length > 4 &&
+    trimmed.indexOf("$$", 2) === trimmed.length - 2
+  ) {
+    return (
+      <div
+        {...dataAttr}
+        className="my-4 px-4 py-3 rounded-xl border text-center font-serif italic text-base overflow-x-auto"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        {renderMathNodes(trimmed.slice(2, -2))}
+      </div>
+    );
+  }
+
+  return <p {...dataAttr}>{renderInlineBold(text)}</p>;
+}
