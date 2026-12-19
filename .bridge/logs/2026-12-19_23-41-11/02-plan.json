@@ -1,0 +1,28 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Requesting PlanStudio.tsx (in two slices), GkSlideCard.tsx, and Stage3QuestionCard.tsx to inspect all Stage 2 paste inputs and Markdown rendering surfaces.",
+  "files": [],
+  "commands": [],
+  "requestedFiles": [
+    {
+      "path": "components/PlanStudio.tsx",
+      "startLine": 1,
+      "endLine": 500
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "startLine": 501,
+      "endLine": 1000
+    },
+    {
+      "path": "components/GkSlideCard.tsx"
+    },
+    {
+      "path": "components/Stage3QuestionCard.tsx"
+    }
+  ],
+  "requestFullRepo": false
+}

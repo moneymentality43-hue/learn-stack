@@ -46,6 +46,7 @@ import {
   buildPathUpsertOutbox,
   enqueueSyncMutations,
 } from "@/lib/sync-client";
+import { resolvePastedStage2Input } from "@/lib/clipboard-markdown";
 
 const DagGraphCanvas = dynamic(() => import("@/components/DagGraphCanvas"), {
   ssr: false,
@@ -131,6 +132,7 @@ export function PlanStudio({ user }: PlanStudioProps) {
 
   const [pasteDrawerOpen, setPasteDrawerOpen] = useState(false);
   const [stage2RawInput, setStage2RawInput] = useState("");
+  const [richPasteConverted, setRichPasteConverted] = useState(false);
   const [stage2Copied, setStage2Copied] = useState(false);
   const [singleNodeCopied, setSingleNodeCopied] = useState(false);
   const [stage2Message, setStage2Message] = useState<{
@@ -1638,14 +1640,53 @@ export function PlanStudio({ user }: PlanStudioProps) {
                 rows={10}
                 required
                 value={stage2RawInput}
-                onChange={(e) => setStage2RawInput(e.target.value)}
-                placeholder="===NODE: ep_01===&#10;---GK---&#10;---BODY---&#10;Opening setup...&#10;:::visual&#10;{&quot;type&quot;:&quot;architecture_flow&quot;,...}&#10;:::&#10;### Sub-Heading..."
+                onChange={(e) => {
+                  setStage2RawInput(e.target.value);
+                  if (!e.target.value) setRichPasteConverted(false);
+                }}
+                onPaste={(e) => {
+                  const html = e.clipboardData?.getData("text/html") ?? "";
+                  const plainText =
+                    e.clipboardData?.getData("text/plain") ?? "";
+                  const resolved = resolvePastedStage2Input({
+                    html,
+                    plainText,
+                  });
+                  if (resolved.usedRichHtml) {
+                    e.preventDefault();
+                    const el = e.currentTarget;
+                    const start = el.selectionStart ?? stage2RawInput.length;
+                    const end = el.selectionEnd ?? stage2RawInput.length;
+                    const nextVal =
+                      stage2RawInput.slice(0, start) +
+                      resolved.text +
+                      stage2RawInput.slice(end);
+                    setStage2RawInput(nextVal);
+                    setRichPasteConverted(true);
+                  }
+                }}
+                placeholder="===NODE: ep_01===&#10;---GK---&#10;---BODY---&#10;Paste directly from Gemini Enterprise, ChatGPT, or raw Markdown..."
                 className="w-full p-3.5 rounded-xl border text-xs font-mono outline-none"
                 style={{
                   backgroundColor: "var(--bg-card)",
                   borderColor: "var(--border-subtle)",
                 }}
               />
+
+              {richPasteConverted && (
+                <div
+                  className="px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--accent-mastery)",
+                    color: "var(--accent-mastery)",
+                  }}
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  Preserved rich formatting from clipboard (headings, orange
+                  bolding, spaced lists, tables &amp; equations).
+                </div>
+              )}
 
               {stage2Message && (
                 <div

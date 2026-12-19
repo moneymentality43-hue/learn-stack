@@ -63,6 +63,7 @@ import { LikeableBlock } from "@/components/LikeableBlock";
 import { Stage3QuestionCard } from "@/components/Stage3QuestionCard";
 import {
   renderInlineBold,
+  RichMarkdownBlocks,
   StoryParagraphBlock,
 } from "@/components/TranceReader";
 import { VisualRenderer } from "@/components/visuals/VisualRenderer";
@@ -1108,7 +1109,7 @@ export function CardDeckReader({
             </LikeableBlock>
           </div>
         ) : stage === "content" ? (
-          <div className="px-3 sm:px-5 pt-6 pb-20 max-w-2xl mx-auto">
+          <div className="px-3 sm:px-5 pt-6 pb-20 max-w-3xl mx-auto">
             <article
               ref={contentArticleRef}
               className="animate-card-deal rounded-3xl border py-7 sm:py-9 shadow-xs"
@@ -1205,7 +1206,9 @@ export function CardDeckReader({
                           }
                           className="px-2 py-1 -mx-2"
                         >
-                          {item.heading && <h3>{item.heading}</h3>}
+                          {item.heading && (
+                            <h3>{renderInlineBold(item.heading)}</h3>
+                          )}
                           {item.paragraphs.map((p) => (
                             <StoryParagraphBlock
                               key={p.paragraphIndex}
@@ -1255,9 +1258,9 @@ export function CardDeckReader({
                                 episode.twistType || "Real-World Application"
                               ).replace(/_/g, " ")}
                             </div>
-                            <p className="text-base font-medium mb-0 leading-relaxed">
-                              {renderInlineBold(episode.twistCallout)}
-                            </p>
+                            <div className="text-base font-medium leading-relaxed">
+                              <RichMarkdownBlocks text={episode.twistCallout} />
+                            </div>
                           </aside>
                         </LikeableBlock>
                       )}

@@ -55,6 +55,7 @@ import { GkSlideCard } from "@/components/GkSlideCard";
 import { LikeableBlock } from "@/components/LikeableBlock";
 import {
   renderInlineBold,
+  RichMarkdownBlocks,
   StoryParagraphBlock,
 } from "@/components/TranceReader";
 import { VisualRenderer } from "@/components/visuals/VisualRenderer";
@@ -576,7 +577,7 @@ function FeedCardDeckSurface({
             </LikeableBlock>
           </div>
         ) : (
-          <div className="px-3 sm:px-5 pt-6 pb-20 max-w-2xl mx-auto">
+          <div className="px-3 sm:px-5 pt-6 pb-20 max-w-3xl mx-auto">
             <article
               className="animate-card-deal rounded-3xl border py-7 sm:py-9 shadow-xs"
               style={{
@@ -672,7 +673,9 @@ function FeedCardDeckSurface({
                           }
                           className="px-2 py-1 -mx-2"
                         >
-                          {item.heading && <h3>{item.heading}</h3>}
+                          {item.heading && (
+                            <h3>{renderInlineBold(item.heading)}</h3>
+                          )}
                           {item.paragraphs.map((p) => (
                             <StoryParagraphBlock
                               key={p.paragraphIndex}
@@ -721,9 +724,9 @@ function FeedCardDeckSurface({
                                 episode.twistType || "Real-World Application"
                               ).replace(/_/g, " ")}
                             </div>
-                            <p className="text-base font-medium mb-0 leading-relaxed">
-                              {renderInlineBold(episode.twistCallout)}
-                            </p>
+                            <div className="text-base font-medium leading-relaxed">
+                              <RichMarkdownBlocks text={episode.twistCallout} />
+                            </div>
                           </aside>
                         </LikeableBlock>
                       )}

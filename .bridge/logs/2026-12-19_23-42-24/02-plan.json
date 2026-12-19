@@ -1,0 +1,22 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Requesting the remaining lines (1001-1685) of components/PlanStudio.tsx to locate the Stage 2 batch paste textarea and UI controls.",
+  "files": [],
+  "commands": [],
+  "requestedFiles": [
+    {
+      "path": "components/PlanStudio.tsx",
+      "startLine": 1001,
+      "endLine": 1400
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "startLine": 1401,
+      "endLine": 1685
+    }
+  ],
+  "requestFullRepo": false
+}

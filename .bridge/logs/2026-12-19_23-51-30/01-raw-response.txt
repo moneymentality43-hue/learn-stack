@@ -1,0 +1,2250 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Add rich HTML-to-Markdown clipboard paste conversion (lib/clipboard-markdown.ts + PlanStudio.tsx), upgrade lib/reader-engine.ts and TranceReader.tsx for loose/nested lists, display equations with stacked fractions, code blocks, tables, and Gemini-Enterprise typography/spacing, update prompt/stage2-episode.ts for full-depth module length, and add unit tests.
+</summary>
+
+<file path="lib/clipboard-markdown.ts" action="create">
+/**
+ * Converts rich clipboard HTML (from Gemini Enterprise, ChatGPT, Claude, etc.)
+ * into clean Markdown so bolding, headings, nested/spaced lists, code blocks,
+ * tables, and LaTeX equations survive pasting into a <textarea>.
+ */
+
+interface HtmlElementNode {
+  kind: "element";
+  tag: string;
+  attrs: Record<string, string>;
+  children: HtmlAstNode[];
+}
+
+interface HtmlTextNode {
+  kind: "text";
+  value: string;
+}
+
+type HtmlAstNode = HtmlElementNode | HtmlTextNode;
+
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
+const IGNORED_TAGS = new Set([
+  "head",
+  "script",
+  "style",
+  "noscript",
+  "svg",
+  "button",
+  "mat-icon",
+]);
+
+function decodeHtmlEntities(input: string): string {
+  const named: Record<string, string> = {
+    "&nbsp;": " ",
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&apos;": "'",
+    "&mdash;": "—",
+    "&ndash;": "–",
+    "&rarr;": "→",
+    "&larr;": "←",
+    "&harr;": "↔",
+    "&times;": "×",
+    "&middot;": "·",
+    "&le;": "≤",
+    "&ge;": "≥",
+    "&ne;": "≠",
+    "&approx;": "≈",
+    "&hellip;": "...",
+  };
+
+  return input
+    .replace(
+      /&(?:nbsp|amp|lt|gt|quot|#39|apos|mdash|ndash|rarr|larr|harr|times|middot|le|ge|ne|approx|hellip);/gi,
+      (m) => named[m.toLowerCase()] ?? m
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    });
+}
+
+function parseAttributes(rawAttrs: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRegex =
+    /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(rawAttrs)) !== null) {
+    const name = match.at(1)?.toLowerCase();
+    if (!name) continue;
+    const val = match.at(2) ?? match.at(3) ?? match.at(4) ?? "";
+    attrs[name] = decodeHtmlEntities(val);
+  }
+  return attrs;
+}
+
+function parseHtmlToAst(html: string): HtmlElementNode {
+  const root: HtmlElementNode = {
+    kind: "element",
+    tag: "root",
+    attrs: {},
+    children: [],
+  };
+  const stack: HtmlElementNode[] = [root];
+
+  const cleaned = html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!DOCTYPE[^>]*>/gi, "");
+
+  const tokenRegex = /<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>|([^<]+)/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRegex.exec(cleaned)) !== null) {
+    const fullToken = match.at(0) ?? "";
+    const tagNameRaw = match.at(1);
+    const rawAttrs = match.at(2) ?? "";
+    const textChunk = match.at(3);
+
+    const currentParent = stack.at(stack.length - 1) ?? root;
+
+    if (textChunk !== undefined) {
+      currentParent.children.push({
+        kind: "text",
+        value: decodeHtmlEntities(textChunk),
+      });
+      continue;
+    }
+
+    if (!tagNameRaw) continue;
+    const tag = tagNameRaw.toLowerCase();
+
+    if (fullToken.startsWith("</")) {
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack.at(i)?.tag === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+
+    const selfClosing = VOID_TAGS.has(tag) || /\/\s*>$/.test(fullToken);
+    const node: HtmlElementNode = {
+      kind: "element",
+      tag,
+      attrs: parseAttributes(rawAttrs),
+      children: [],
+    };
+    currentParent.children.push(node);
+
+    if (!selfClosing) {
+      stack.push(node);
+    }
+  }
+
+  return root;
+}
+
+function getRawTextContent(node: HtmlAstNode): string {
+  if (node.kind === "text") return node.value;
+  if (IGNORED_TAGS.has(node.tag)) return "";
+  if (node.tag === "br") return "\n";
+  return node.children.map(getRawTextContent).join("");
+}
+
+function findLatexAnnotation(node: HtmlElementNode): {
+  latex: string;
+  display: boolean;
+} | null {
+  const directAttr =
+    node.attrs["data-math"] ??
+    node.attrs["data-latex"] ??
+    node.attrs["data-tex"];
+  const cls = (node.attrs["class"] ?? "").toLowerCase();
+  const isDisplayHint =
+    cls.includes("katex-display") ||
+    cls.includes("math-display") ||
+    cls.includes("display-math") ||
+    node.attrs["display"] === "block";
+
+  if (directAttr && directAttr.trim()) {
+    return { latex: directAttr.trim(), display: isDisplayHint };
+  }
+
+  if (
+    node.tag === "annotation" &&
+    (node.attrs["encoding"] ?? "").includes("tex")
+  ) {
+    const tex = getRawTextContent(node).trim();
+    if (tex) return { latex: tex, display: isDisplayHint };
+  }
+
+  if (
+    cls.includes("katex") ||
+    cls.includes("math") ||
+    node.tag === "math" ||
+    node.tag === "mjx-container"
+  ) {
+    const stack: HtmlAstNode[] = [...node.children];
+    while (stack.length > 0) {
+      const curr = stack.shift()!;
+      if (curr.kind === "element") {
+        const subAttr =
+          curr.attrs["data-math"] ??
+          curr.attrs["data-latex"] ??
+          curr.attrs["data-tex"];
+        if (subAttr && subAttr.trim()) {
+          return { latex: subAttr.trim(), display: isDisplayHint };
+        }
+        if (
+          curr.tag === "annotation" &&
+          (curr.attrs["encoding"] ?? "").includes("tex")
+        ) {
+          const tex = getRawTextContent(curr).trim();
+          if (tex) {
+            return { latex: tex, display: isDisplayHint };
+          }
+        }
+        stack.push(...curr.children);
+      }
+    }
+  }
+
+  return null;
+}
+
+function hasBoldInlineStyle(attrs: Record<string, string>): boolean {
+  const style = attrs["style"] ?? "";
+  return /font-weight\s*:\s*(?:bold|bolder|[6-9]00)\b/i.test(style);
+}
+
+function wrapInlineMarker(content: string, marker: string): string {
+  if (!content.trim()) return content;
+  const leadMatch = content.match(/^\s*/);
+  const trailMatch = content.match(/\s*$/);
+  const lead = leadMatch?.at(0) ?? "";
+  const trail = trailMatch?.at(0) ?? "";
+  const core = content.slice(lead.length, content.length - trail.length);
+  if (!core) return content;
+  if (core.startsWith(marker) && core.endsWith(marker)) {
+    return content;
+  }
+  return `${lead}${marker}${core}${marker}${trail}`;
+}
+
+interface SerializeContext {
+  listDepth: number;
+  inPre: boolean;
+  inHeading: boolean;
+  inTable: boolean;
+}
+
+function serializeTable(tableEl: HtmlElementNode, ctx: SerializeContext): string {
+  const rows: string[][] = [];
+
+  function collectRows(el: HtmlElementNode) {
+    if (el.tag === "tr") {
+      const cells: string[] = [];
+      for (const child of el.children) {
+        if (
+          child.kind === "element" &&
+          (child.tag === "th" || child.tag === "td")
+        ) {
+          const cellText = serializeChildren(child.children, {
+            ...ctx,
+            inTable: true,
+          })
+            .replace(/\s*\n+\s*/g, " ")
+            .replace(/\|/g, "\\|")
+            .trim();
+          cells.push(cellText);
+        }
+      }
+      if (cells.length > 0) {
+        rows.push(cells);
+      }
+      return;
+    }
+    for (const child of el.children) {
+      if (child.kind === "element") {
+        collectRows(child);
+      }
+    }
+  }
+
+  collectRows(tableEl);
+  if (rows.length === 0) return "";
+
+  const colCount = Math.max(...rows.map((r) => r.length));
+  if (colCount === 0) return "";
+
+  const padRow = (row: string[]) => {
+    const padded = [...row];
+    while (padded.length < colCount) padded.push("");
+    return `| ${padded.join(" | ")} |`;
+  };
+
+  const header = padRow(rows.at(0) ?? []);
+  const sep = `| ${Array.from({ length: colCount }, () => "---").join(" | ")} |`;
+  const body = rows.slice(1).map(padRow);
+
+  return `\n\n${[header, sep, ...body].join("\n")}\n\n`;
+}
+
+function serializeListItem(
+  li: HtmlElementNode,
+  prefix: string,
+  ctx: SerializeContext
+): string {
+  const indent = "  ".repeat(ctx.listDepth);
+  const inlineParts: string[] = [];
+  const nestedBlocks: string[] = [];
+
+  for (const child of li.children) {
+    if (
+      child.kind === "element" &&
+      (child.tag === "ul" || child.tag === "ol")
+    ) {
+      const nested = serializeNode(child, {
+        ...ctx,
+        listDepth: ctx.listDepth + 1,
+      }).trimEnd();
+      if (nested.trim()) {
+        nestedBlocks.push(nested.replace(/^\n+/, ""));
+      }
+    } else if (child.kind === "element" && child.tag === "p") {
+      const pText = serializeChildren(child.children, ctx).trim();
+      if (pText) {
+        inlineParts.push(pText);
+      }
+    } else {
+      const part = serializeNode(child, ctx);
+      if (part) {
+        inlineParts.push(part);
+      }
+    }
+  }
+
+  const normalizedParagraphs = inlineParts
+    .join("")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+
+  if (!normalizedParagraphs && nestedBlocks.length === 0) return "";
+
+  const lines = normalizedParagraphs ? normalizedParagraphs.split("\n") : [""];
+  const firstLine = `${indent}${prefix}${lines.at(0)?.trim() ?? ""}`;
+  const contIndent = `${indent}${" ".repeat(prefix.length)}`;
+  const restLines = lines
+    .slice(1)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => `${contIndent}${l}`);
+
+  const combined = [firstLine, ...restLines, ...nestedBlocks].join("\n");
+  return `${combined}\n`;
+}
+
+function serializeChildren(
+  children: HtmlAstNode[],
+  ctx: SerializeContext
+): string {
+  return children.map((c) => serializeNode(c, ctx)).join("");
+}
+
+function serializeNode(node: HtmlAstNode, ctx: SerializeContext): string {
+  if (node.kind === "text") {
+    if (ctx.inPre) return node.value;
+    return node.value.replace(/[ \t\r\n]+/g, " ");
+  }
+
+  const { tag, attrs, children } = node;
+  if (IGNORED_TAGS.has(tag)) return "";
+
+  const cls = (attrs["class"] ?? "").toLowerCase();
+  if (
+    cls.includes("katex-html") ||
+    cls.includes("copy-button") ||
+    cls.includes("code-header") ||
+    attrs["aria-hidden"] === "true"
+  ) {
+    // Only skip aria-hidden if there is no TeX annotation inside
+    const texCheck = findLatexAnnotation(node);
+    if (!texCheck) return "";
+  }
+
+  const latexHit = findLatexAnnotation(node);
+  if (latexHit) {
+    if (latexHit.display) {
+      return `\n\n$$\n${latexHit.latex}\n$$\n\n`;
+    }
+    return `$${latexHit.latex}$`;
+  }
+
+  if (tag === "br") {
+    return "\n";
+  }
+
+  if (tag === "hr") {
+    return "\n\n---\n\n";
+  }
+
+  if (/^h[1-6]$/.test(tag)) {
+    const level = Math.min(4, Math.max(2, Number.parseInt(tag.slice(1), 10)));
+    const hashes = "#".repeat(level === 2 ? 3 : level);
+    const inner = serializeChildren(children, { ...ctx, inHeading: true })
+      .replace(/\*\*([^*]+)\*\*/g, "\$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!inner) return "";
+    return `\n\n${hashes} ${inner}\n\n`;
+  }
+
+  if (tag === "strong" || tag === "b" || hasBoldInlineStyle(attrs)) {
+    const inner = serializeChildren(children, ctx);
+    if (ctx.inHeading) return inner;
+    return wrapInlineMarker(inner, "**");
+  }
+
+  if (tag === "em" || tag === "i") {
+    const inner = serializeChildren(children, ctx);
+    return wrapInlineMarker(inner, "*");
+  }
+
+  if (tag === "pre") {
+    const codeChild = children.find(
+      (c): c is HtmlElementNode => c.kind === "element" && c.tag === "code"
+    );
+    const target = codeChild ?? node;
+    const langMatch = (target.attrs["class"] ?? "").match(
+      /language-([a-zA-Z0-9_-]+)/
+    );
+    const lang = langMatch?.at(1) ?? "";
+    const rawCode = getRawTextContent(target).replace(/\r\n/g, "\n").trim();
+    if (!rawCode) return "";
+
+    // Keep Stage 2 structural blocks raw if the LLM/UI wrapped them in <pre>
+    if (
+      /^===NODE:/i.test(rawCode) ||
+      /^:::visual\b/i.test(rawCode) ||
+      /^---(?:GK|BODY|TWIST|QUESTION)/i.test(rawCode)
+    ) {
+      return `\n\n${rawCode}\n\n`;
+    }
+
+    return `\n\n\`\`\`\${lang}\n\${rawCode}\n\`\`\`\n\n`;
+  }
+
+  if (tag === "code") {
+    if (ctx.inPre) return getRawTextContent(node);
+    const raw = getRawTextContent(node).replace(/\s+/g, " ").trim();
+    if (!raw) return "";
+    return `\`${raw}\``;
+  }
+
+  if (tag === "ul") {
+    const items = children
+      .filter((c): c is HtmlElementNode => c.kind === "element" && c.tag === "li")
+      .map((li) => serializeListItem(li, "- ", ctx))
+      .filter(Boolean)
+      .join("");
+    if (!items) return "";
+    return ctx.listDepth === 0 ? `\n\n${items}\n` : `\n${items}`;
+  }
+
+  if (tag === "ol") {
+    const startAttr = Number.parseInt(attrs["start"] ?? "1", 10);
+    const startNum = Number.isFinite(startAttr) && startAttr > 0 ? startAttr : 1;
+    const liNodes = children.filter(
+      (c): c is HtmlElementNode => c.kind === "element" && c.tag === "li"
+    );
+    const items = liNodes
+      .map((li, idx) => serializeListItem(li, `${startNum + idx}. `, ctx))
+      .filter(Boolean)
+      .join("");
+    if (!items) return "";
+    return ctx.listDepth === 0 ? `\n\n${items}\n` : `\n${items}`;
+  }
+
+  if (tag === "table") {
+    return serializeTable(node, ctx);
+  }
+
+  if (tag === "blockquote") {
+    const inner = serializeChildren(children, ctx).trim();
+    if (!inner) return "";
+    const quoted = inner
+      .split(/\r?\n/)
+      .map((l) => `> ${l.trim()}`)
+      .join("\n");
+    return `\n\n${quoted}\n\n`;
+  }
+
+  if (tag === "p" || tag === "div" || tag === "section" || tag === "article") {
+    const inner = serializeChildren(children, ctx);
+    if (!inner.trim()) return "";
+    if (tag === "p") {
+      return `\n\n${inner.trim()}\n\n`;
+    }
+    const hasBlockKids = children.some(
+      (c) =>
+        c.kind === "element" &&
+        /^(?:p|div|ul|ol|table|pre|blockquote|h[1-6]|hr|section|article)$/.test(
+          c.tag
+        )
+    );
+    return hasBlockKids ? inner : `\n${inner.trim()}\n`;
+  }
+
+  return serializeChildren(children, ctx);
+}
+
+export function htmlToMarkdown(html: string): string {
+  if (!html || !html.trim()) return "";
+
+  const ast = parseHtmlToAst(html);
+  const rawMd = serializeChildren(ast.children, {
+    listDepth: 0,
+    inPre: false,
+    inHeading: false,
+    inTable: false,
+  });
+
+  return rawMd
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/:::visual\s+\{/gi, ":::visual\n{")
+    .replace(/\}\s+:::/g, "}\n:::")
+    .trim();
+}
+
+export function resolvePastedStage2Input(params: {
+  html: string;
+  plainText: string;
+}): { text: string; usedRichHtml: boolean } {
+  const { html, plainText } = params;
+  const trimmedHtml = html?.trim() ?? "";
+  const trimmedPlain = plainText ?? "";
+
+  if (!trimmedHtml) {
+    return { text: trimmedPlain, usedRichHtml: false };
+  }
+
+  // If plainText already carries rich Markdown markers, keep it untouched
+  const plainHasBold = /\*\*[^*\n]+\*\*/.test(trimmedPlain);
+  const plainHasHeadings = /^#{1,6}\s+\S/m.test(trimmedPlain);
+  const plainHasLists = /^\s*(?:[-*]\s+|\d+\.\s+)/m.test(trimmedPlain);
+  if (plainHasBold && (plainHasHeadings || plainHasLists)) {
+    return { text: trimmedPlain, usedRichHtml: false };
+  }
+
+  const htmlHasRichTags =
+    /<(?:strong|b|h[1-6]|ul|ol|li|table|pre|code|blockquote|math|annotation)\b/i.test(
+      trimmedHtml
+    ) || /font-weight\s*:\s*(?:bold|bolder|[6-9]00)/i.test(trimmedHtml);
+
+  if (!htmlHasRichTags) {
+    return { text: trimmedPlain, usedRichHtml: false };
+  }
+
+  const converted = htmlToMarkdown(trimmedHtml);
+  if (!converted) {
+    return { text: trimmedPlain, usedRichHtml: false };
+  }
+
+  return { text: converted, usedRichHtml: true };
+}
+</file>
+
+<file path="prompt/stage2-episode.ts" action="update">
+import type { LocalConceptNode } from "@/lib/db";
+
+export const STAGE2_GK_PLACEHOLDER =
+  "(2–3 concise 1-sentence prerequisite definitions, or leave blank only if zero prerequisites apply)";
+
+/**
+ * Stage 2 Episode Batch Prompt (First-Principles + Dynamic Format-by-Function).
+ *
+ * Dynamic placeholders:
+ * - params.pathTitle: Learning Path title
+ * - params.targetOutcome: Learner's goal statement
+ * - params.calibratedPersona: Optional persona saved from Stage 1 Blueprint
+ * - params.completedTitles: Prerequisite modules already completed in this Path
+ * - params.targetNodes: Batch of concept nodes to generate now
+ * - params.likedExamplesPromptBlock: Optional taste calibration block from Liked Vault
+ */
+export function buildStage2BatchPrompt(params: {
+  pathTitle: string;
+  targetOutcome: string;
+  calibratedPersona?: string | null;
+  completedTitles: string[];
+  targetNodes: Pick<
+    LocalConceptNode,
+    "nodeKey" | "microTitle" | "coreConcept" | "intrigueQuestion"
+  >[];
+  likedExamplesPromptBlock?: string;
+}): string {
+  const personaLine = params.calibratedPersona?.trim()
+    ? `CALIBRATED PERSONA & DEPTH: ${params.calibratedPersona.trim()}`
+    : "";
+
+  const knownContext =
+    params.completedTitles.length > 0
+      ? `Prerequisite modules already covered in this Path: ${params.completedTitles.join("; ")}.`
+      : "These are foundational starting modules in this Path.";
+
+  const nodeSpecsText = params.targetNodes
+    .map(
+      (n, idx) =>
+        `${idx + 1}. NODE KEY: ${n.nodeKey}\n   CONCEPT TITLE: ${n.microTitle}\n   SCOPE: ${n.coreConcept}\n   CURIOSITY QUESTION: ${n.intrigueQuestion}`
+    )
+    .join("\n\n");
+
+  const tasteCalibrationSection = params.likedExamplesPromptBlock?.trim()
+    ? [
+        "",
+        "LEARNER TASTE & FRAMING CALIBRATION (Mirror what worked in these previously liked excerpts/visuals):",
+        params.likedExamplesPromptBlock.trim(),
+      ].join("\n")
+    : "";
+
+  return [
+    `Act as a Master Educator, Experienced Domain Practitioner, and Visual Explainer teaching "${params.pathTitle}".`,
+    `TARGET LEARNING OUTCOME: "${params.targetOutcome.trim()}"`,
+    personaLine,
+    knownContext,
+    tasteCalibrationSection,
+    "",
+    "CALIBRATION & FIRST-PRINCIPLES RULES (READ FIRST):",
+    "1. ALWAYS BUILD FROM SCRATCH: Never assume the learner already knows the module's terminology. Regardless of the target outcome, you MUST establish crisp definitions and concrete facts first, explain how the mechanism works step-by-step second, and introduce practical applications/trade-offs third.",
+    "2. CALIBRATE DEPTH & TONE FROM TARGET LEARNING OUTCOME:",
+    '- Broad/Conceptual (e.g., "understanding biotechnology"): Build from plain-English definitions, concrete facts, and clear mental models—avoid dense academic jargon or heavy equations.',
+    '- Career/Interview/Applied (e.g., "SDE-1 interview"): Build from exact technical definitions, structural facts (headers, sizes, formulas), and step-by-step mechanics into practical engineering workflows, when-to-use-what trade-offs, and interview/production pitfalls.',
+    '- Deep/Specialized (e.g., "CUDA kernel optimization"): Build from formal definitions and hardware/mathematical primitives into low-level execution mechanics and exact formulations.',
+    "",
+    `Write complete, full-length, richly formatted guides (aim for 1,000–1,400+ words per module—never compress, summarize, or cut corners on later modules) for the ${params.targetNodes.length} module(s) listed below.`,
+    "",
+    "STRICT CONTENT, STRUCTURE & PRESENTATION RULES:",
+    "1. THE INTRIGUE HOOK (DO NOT ANSWER IMMEDIATELY):",
+    "   Open `---BODY---` with a crisp 2–3 sentence hook centred on the `CURIOSITY QUESTION` to spark interest and highlight why a seemingly simple behavior is surprising in real systems. **DO NOT answer or explain the Curiosity Question in the opening.** Explicitly transition into building the foundational concepts from scratch first, and save the full answer for the final sub-section once the reader has all the facts needed to understand it effortlessly.",
+    "2. DYNAMIC FORMAT-BY-FUNCTION (DO NOT RESTRICT TO PROSE PARAGRAPHS):",
+    "   Use `###` for section headings and `**bold**` for key terms and essential statements (both highlight in orange automatically). Format the text into clear, well-spaced structures based on what makes each part easiest to read—short paragraphs for core intuition, bullet points (`- `) and indented sub-bullets for properties or key facts, numbered lists (`1. `) for step-by-step mechanics, and compact Markdown tables for comparisons. Space content generously so nothing feels cluttered.",
+    "3. ZERO FLUFF & STRICT RELEVANCE:",
+    "   Include zero fluff and no unrelated or tangential details. Never talk in circles—every sentence must directly build the reader's understanding of the topic.",
+    "4. CLEAN NOTATION:",
+    "   Include math, chemical, or code notation where it genuinely increases understanding (use `` `inline code` `` for identifiers/IPs/headers/syscalls, `$...$` for inline math, and standalone `$$...$$` blocks for key formulas/equations, defining every variable immediately).",
+    "5. INLINE INTERACTIVE VISUALS (`:::visual ... :::`):",
+    "   Since visuals render interactively and do not add text bloat, embed as many clean, uncluttered `:::visual` JSON blocks inside `---BODY---` as needed whenever they deepen the reader's understanding. Always place a visual AFTER the terms shown in it have been defined, and make visuals complement the text (highlighting spatial movement, protocol sequences, state mutations, or decision criteria) rather than copying adjacent text verbatim. Keep node labels short (2–4 words max), edge labels <=14 chars, and 3–5 nodes per flow.",
+    "   Available visual types (use whichever fit best and as often as helpful):",
+    "   - `architecture_flow`: Animated step frames (3–5 frames) with moving packets, icons from `client|server|db|cache|queue|cpu|gpu|disk|lock|network|cloud`, and `nodeStates` from `healthy|bottleneck|failed|active`:",
+    '     `{"type":"architecture_flow","title":"...","nodes":[{"id":"n1","label":"Input","icon":"client"},{"id":"n2","label":"Core Process","icon":"cpu"}],"edges":[{"from":"n1","to":"n2","label":"Trigger"}],"frames":[{"title":"Step 1","caption":"Clear step caption","activeNodes":["n1","n2"],"nodeStates":{"n2":"healthy"},"nodeBadges":{"n2":"Active"},"packets":[{"from":"n1","to":"n2","label":"Flow","color":"mastery"}]}]}`',
+    "   - `before_after`: Side-by-side comparison contrasting a Naive/Broken approach vs. the Proper Mechanism.",
+    "   - `sequence_timeline`: Step-by-step interactions between actors:",
+    '     `{"type":"sequence_timeline","title":"...","actors":[{"id":"a","label":"Step A"},{"id":"b","label":"Step B"}],"steps":[{"from":"a","to":"b","label":"Signal","kind":"request|response|error|timeout","note":"Clear explanation"}]}`',
+    "   - `state_cells`: Frame-by-frame header, buffer, or state changes:",
+    '     `{"type":"state_cells","title":"...","frames":[{"title":"Stage 1","caption":"...","cells":[{"label":"Item 1","value":"State","state":"idle|active|dirty|evicted|mastery","pointer":"focus"}]}]}`',
+    "   - `decision_matrix`: Structured trade-off and \"when-to-use-what\" comparison:",
+    '     `{"type":"decision_matrix","title":"...","columns":["Option A","Option B"],"rows":[{"criterion":"Best For","values":["Case X","Case Y"],"winnerIndex":1}],"takeaway":"1-line practical takeaway"}`',
+    "   Wrap each visual on its own lines using exact `:::visual` and `:::` fences containing valid single-object JSON:",
+    "   :::visual",
+    '   {"type":"architecture_flow","title":"...","nodes":[{"id":"n1","label":"Input","icon":"client"},{"id":"n2","label":"Core Process","icon":"cpu"}],"edges":[{"from":"n1","to":"n2","label":"Trigger"}],"frames":[{"title":"Step 1","caption":"Clear step caption","activeNodes":["n1","n2"],"nodeStates":{"n2":"healthy"},"nodeBadges":{"n2":"Active"},"packets":[{"from":"n1","to":"n2","label":"Flow","color":"mastery"}]}]}',
+    "   :::",
+    "6. `---GK---` SECTION (PREREQUISITE BUILDING BLOCKS):",
+    "   Provide ultra-concise, plain-English prerequisite definitions (1 sentence each, formatted as `- **Term:** Definition`) covering raw background primitives a learner needs *before* reading `---BODY---` (only leave empty if zero prerequisite terms exist).",
+    "7. PRACTICE QUESTIONS (1 to 3 MAX PER MODULE, CALIBRATED TO OUTCOME):",
+    "   Include `---QUESTION_1---` up to `---QUESTION_3---` testing the definitions, mechanics, and applications taught in `---BODY---`, choosing from:",
+    "   - `TYPE: ab_misconception` — Binary Option A vs. Option B testing a common intuitive misconception vs. how the mechanism actually works (`OPTION_A`, `RATIONALE_A`, `OPTION_B`, `RATIONALE_B`, `CORRECT: A|B`).",
+    "   - `TYPE: complex_application` — Open-ended real-world scenario, calculation, synthesis, or debugging question (`PROMPT` + `KEY_CONSIDERATIONS`).",
+    "",
+    "MODULES TO WRITE NOW:",
+    nodeSpecsText,
+    "",
+    "STRICT OUTPUT FORMAT (Use these exact delimiter tags for EVERY module; do NOT wrap the whole reply in JSON):",
+    "",
+    "===NODE: <exact nodeKey>===",
+    "---GK---",
+    STAGE2_GK_PLACEHOLDER,
+    "---BODY---",
+    "(2–3 sentence Curiosity Hook WITHOUT answering it yet, followed by full-depth, well-spaced sections with ### Headings, **bold** key points, bullet/numbered lists, equations, and :::visual ... ::: blocks, ending with the complete answer to the Curiosity Question)",
+    "---TWIST---",
+    "TYPE: production_pitfall",
+    "TEXT: (2–4 crisp sentences sharing a distinct real-world application, insight, or production pitfall)",
+    "---QUESTION_1---",
+    "TYPE: ab_misconception",
+    "PROMPT: (Clear scenario testing a common misconception vs. reality)",
+    "OPTION_A: (First plausible option)",
+    "RATIONALE_A: (Clear explanation of why Option A is chosen and why it is right or a misconception)",
+    "OPTION_B: (Second plausible option)",
+    "RATIONALE_B: (Clear explanation of why Option B is chosen and why it is right or a misconception)",
+    "CORRECT: B",
+    "---QUESTION_2---",
+    "TYPE: complex_application",
+    "PROMPT: (Open-ended real-world application or synthesis question)",
+    "KEY_CONSIDERATIONS: (2–3 clear bullet points to check after answering)",
+    "===END_NODE===",
+  ]
+    .filter((line) => line !== "")
+    .join("\n");
+}
+</file>
+
+<file path="lib/reader-engine.ts" action="update">
+import type { LocalConceptNode, LocalPath } from "@/lib/db";
+import { getNodeStage } from "@/lib/db";
+import { computeDownstreamCounts } from "@/lib/llm-pipeline";
+import {
+  parseAndValidateVisualSpec,
+  type VisualSpec,
+} from "@/lib/visual-schema";
+
+export type StoryBlock =
+  | { type: "heading"; text: string }
+  | { type: "paragraph"; text: string; paragraphIndex: number };
+
+export type VisualStoryBlock =
+  | StoryBlock
+  | { type: "visual"; spec: VisualSpec; visualIndex: number };
+
+export interface NextLessonSelection {
+  primary: LocalConceptNode | null;
+  unlockedReadySiblings: LocalConceptNode[];
+  unlockedNeedsContentCount: number;
+}
+
+export function pickNextLessonForPath(
+  nodes: LocalConceptNode[],
+  preferredNodeId?: string | null
+): NextLessonSelection {
+  const downstream = computeDownstreamCounts(nodes);
+  const unlockedAll = nodes.filter(
+    (n) => n.status === "unlocked" || n.status === "in_progress"
+  );
+  const unlockedNeedsContentCount = unlockedAll.filter(
+    (n) => !n.hasContent
+  ).length;
+
+  const unlockedReadySiblings = unlockedAll
+    .filter((n) => n.hasContent)
+    .sort((a, b) => {
+      const aPendingQ = getNodeStage(a) === "questions" ? 1 : 0;
+      const bPendingQ = getNodeStage(b) === "questions" ? 1 : 0;
+      if (aPendingQ !== bPendingQ) return bPendingQ - aPendingQ;
+
+      const aInProg = a.status === "in_progress" ? 1 : 0;
+      const bInProg = b.status === "in_progress" ? 1 : 0;
+      if (aInProg !== bInProg) return bInProg - aInProg;
+
+      if (aInProg && bInProg && a.updatedAt !== b.updatedAt) {
+        return b.updatedAt.localeCompare(a.updatedAt);
+      }
+
+      const downDiff =
+        (downstream.get(b.nodeKey) ?? 0) - (downstream.get(a.nodeKey) ?? 0);
+      if (downDiff !== 0) return downDiff;
+
+      return a.nodeKey.localeCompare(b.nodeKey);
+    });
+
+  const explicit = preferredNodeId
+    ? unlockedReadySiblings.find((n) => n.id === preferredNodeId)
+    : undefined;
+
+  return {
+    primary: explicit ?? unlockedReadySiblings.at(0) ?? null,
+    unlockedReadySiblings,
+    unlockedNeedsContentCount,
+  };
+}
+
+export function findResumeCandidate(
+  paths: LocalPath[],
+  nodes: LocalConceptNode[]
+): { path: LocalPath; node: LocalConceptNode; stageLabel: string } | null {
+  const activePathMap = new Map(
+    paths.filter((p) => !p.isPaused).map((p) => [p.id, p])
+  );
+
+  const candidates = nodes
+    .filter((n) => {
+      if (!activePathMap.has(n.pathId) || !n.hasContent) return false;
+      const stage = getNodeStage(n);
+      return (
+        n.status === "in_progress" ||
+        stage === "questions" ||
+        stage === "content" ||
+        (n.status === "unlocked" && n.lastParagraphIndex > 0)
+      );
+    })
+    .sort((a, b) => {
+      const aQ = getNodeStage(a) === "questions" ? 1 : 0;
+      const bQ = getNodeStage(b) === "questions" ? 1 : 0;
+      if (aQ !== bQ) return bQ - aQ;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+
+  const topNode = candidates.at(0);
+  if (!topNode) return null;
+  const parentPath = activePathMap.get(topNode.pathId);
+  if (!parentPath) return null;
+
+  const stage = getNodeStage(topNode);
+  const stageLabel =
+    stage === "questions"
+      ? `Pending Practice · Q${(topNode.currentQuestionIndex ?? 0) + 1}`
+      : stage === "content"
+        ? `Concept · Paragraph ${topNode.lastParagraphIndex + 1}`
+        : "Curiosity Question";
+
+  return { path: parentPath, node: topNode, stageLabel };
+}
+
+export function sanitizeAntiBionicBold(markdown: string): string {
+  return markdown
+    .replace(/\*\*([A-Za-z]+)\*\*([A-Za-z]+)/g, "$1\$2")
+    .replace(/([A-Za-z]+)\*\*([A-Za-z]+)\*\*/g, "$1\$2");
+}
+
+const BULLET_MARKER_RE = /^(?:[-*•◦▪])\s+/;
+const ORDERED_MARKER_RE = /^\d+[.)]\s+/;
+
+function cleanHeadingText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^\*\*([^*]+)\*\*$/, "\$1")
+    .trim();
+}
+
+function getIndentWidth(rawLine: string): number {
+  const match = rawLine.match(/^[ \t]*/);
+  const ws = match?.at(0) ?? "";
+  return ws.replace(/\t/g, "  ").length;
+}
+
+function appendProseChunkBlocks(
+  proseChunk: string,
+  target: VisualStoryBlock[],
+  counters: { paragraphIndex: number }
+): void {
+  const sanitized = sanitizeAntiBionicBold(proseChunk);
+  if (!sanitized.trim()) return;
+
+  const rawLines = sanitized.replace(/\r\n/g, "\n").split("\n");
+  const emitParagraph = (text: string) => {
+    const cleaned = text.trimEnd();
+    if (!cleaned.trim()) return;
+    target.push({
+      type: "paragraph",
+      text: cleaned,
+      paragraphIndex: counters.paragraphIndex++,
+    });
+  };
+
+  let idx = 0;
+  let proseBuffer: string[] = [];
+
+  const flushProse = () => {
+    if (proseBuffer.length > 0) {
+      emitParagraph(proseBuffer.join(" "));
+      proseBuffer = [];
+    }
+  };
+
+  while (idx < rawLines.length) {
+    const rawLine = rawLines.at(idx) ?? "";
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      flushProse();
+      idx++;
+      continue;
+    }
+
+    // Fenced code / packet layout blocks (```...```)
+    if (trimmed.startsWith("```")) {
+      flushProse();
+      const codeLines: string[] = [trimmed];
+      idx++;
+      while (idx < rawLines.length) {
+        const nextRaw = rawLines.at(idx) ?? "";
+        codeLines.push(nextRaw);
+        idx++;
+        if (nextRaw.trim().startsWith("```")) {
+          break;
+        }
+      }
+      emitParagraph(codeLines.join("\n"));
+      continue;
+    }
+
+    // Multi-line or single-line display math blocks ($$...$$)
+    if (trimmed.startsWith("\$\$")) {
+      flushProse();
+      if (trimmed.length > 4 && trimmed.endsWith("\$\$")) {
+        emitParagraph(trimmed);
+        idx++;
+        continue;
+      }
+      const mathLines: string[] = [trimmed];
+      idx++;
+      while (idx < rawLines.length) {
+        const nextTrim = (rawLines.at(idx) ?? "").trim();
+        mathLines.push(nextTrim);
+        idx++;
+        if (nextTrim.endsWith("\$\$")) {
+          break;
+        }
+      }
+      emitParagraph(mathLines.join("\n"));
+      continue;
+    }
+
+    // Horizontal section divider (---, ***, ___)
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushProse();
+      emitParagraph("---");
+      idx++;
+      continue;
+    }
+
+    // Markdown headings (# through ######)
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      flushProse();
+      const headingText = cleanHeadingText(headingMatch.at(1) ?? "");
+      if (headingText) {
+        target.push({ type: "heading", text: headingText });
+      }
+      idx++;
+      continue;
+    }
+
+    // Standalone **Bold Heading** line (not ending in sentence punctuation)
+    const standaloneBoldMatch = trimmed.match(/^\*\*([^*\n]{2,90})\*\*$/);
+    if (standaloneBoldMatch) {
+      const candidate = (standaloneBoldMatch.at(1) ?? "").trim();
+      if (candidate && !/[.!?:]$/.test(candidate)) {
+        flushProse();
+        target.push({ type: "heading", text: candidate });
+        idx++;
+        continue;
+      }
+    }
+
+    // Markdown pipe table
+    if (/^\|.*\|$/.test(trimmed)) {
+      flushProse();
+      const tableLines: string[] = [];
+      while (idx < rawLines.length) {
+        const tLine = (rawLines.at(idx) ?? "").trim();
+        if (/^\|.*\|$/.test(tLine)) {
+          tableLines.push(tLine);
+          idx++;
+        } else {
+          break;
+        }
+      }
+      emitParagraph(tableLines.join("\n"));
+      continue;
+    }
+
+    // Blockquote / Callout (> ...)
+    if (/^>\s?/.test(trimmed)) {
+      flushProse();
+      const quoteLines: string[] = [];
+      while (idx < rawLines.length) {
+        const qLine = (rawLines.at(idx) ?? "").trim();
+        if (/^>\s?/.test(qLine)) {
+          quoteLines.push(qLine);
+          idx++;
+        } else {
+          break;
+        }
+      }
+      emitParagraph(quoteLines.join("\n"));
+      continue;
+    }
+
+    // Bullet or Ordered List (supports loose spacing + indented nested items)
+    const isTopBullet = BULLET_MARKER_RE.test(trimmed);
+    const isTopOrdered = ORDERED_MARKER_RE.test(trimmed);
+    if (isTopBullet || isTopOrdered) {
+      flushProse();
+      const rootKind: "bullet" | "ordered" = isTopBullet ? "bullet" : "ordered";
+      const listLines: string[] = [];
+
+      while (idx < rawLines.length) {
+        const curRaw = rawLines.at(idx) ?? "";
+        const curTrim = curRaw.trim();
+        const curIndent = getIndentWidth(curRaw);
+
+        if (!curTrim) {
+          // Look ahead across blank lines to keep loose lists & indented sub-items unified
+          let look = idx + 1;
+          while (
+            look < rawLines.length &&
+            !(rawLines.at(look) ?? "").trim()
+          ) {
+            look++;
+          }
+          const nextRaw = rawLines.at(look) ?? "";
+          const nextTrim = nextRaw.trim();
+          const nextIndent = getIndentWidth(nextRaw);
+          const nextIsBullet = BULLET_MARKER_RE.test(nextTrim);
+          const nextIsOrdered = ORDERED_MARKER_RE.test(nextTrim);
+
+          const continuesSameRootList =
+            (rootKind === "bullet" && nextIsBullet && nextIndent < 2) ||
+            (rootKind === "ordered" && nextIsOrdered && nextIndent < 2);
+          const continuesIndentedChild =
+            nextIndent >= 2 &&
+            (nextIsBullet ||
+              nextIsOrdered ||
+              (!/^#{1,6}\s+/.test(nextTrim) && !nextTrim.startsWith(":::")));
+
+          if (continuesSameRootList || continuesIndentedChild) {
+            idx = look;
+            continue;
+          }
+          break;
+        }
+
+        const curIsBullet = BULLET_MARKER_RE.test(curTrim);
+        const curIsOrdered = ORDERED_MARKER_RE.test(curTrim);
+
+        if (curIndent >= 2) {
+          const normalizedIndent = "  ".repeat(
+            Math.min(3, Math.max(1, Math.floor(curIndent / 2)))
+          );
+          listLines.push(`${normalizedIndent}${curTrim}`);
+          idx++;
+          continue;
+        }
+
+        if (
+          (rootKind === "bullet" && curIsBullet) ||
+          (rootKind === "ordered" && curIsOrdered)
+        ) {
+          listLines.push(curTrim);
+          idx++;
+          continue;
+        }
+
+        break;
+      }
+
+      emitParagraph(listLines.join("\n"));
+      continue;
+    }
+
+    proseBuffer.push(trimmed);
+    idx++;
+  }
+
+  flushProse();
+}
+
+export function parseVisualStoryBlocks(
+  bodyMarkdown: string
+): VisualStoryBlock[] {
+  if (!bodyMarkdown || !bodyMarkdown.trim()) return [];
+
+  const result: VisualStoryBlock[] = [];
+  const counters = { paragraphIndex: 0 };
+  let visualCounter = 0;
+
+  const visualRegex = /:::visual\b[^\n]*\n([\s\S]*?):::/gi;
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = visualRegex.exec(bodyMarkdown)) !== null) {
+    const precedingProse = bodyMarkdown.slice(cursor, match.index);
+    appendProseChunkBlocks(precedingProse, result, counters);
+
+    const [, rawVisualJson] = match;
+    if (rawVisualJson) {
+      const spec = parseAndValidateVisualSpec(rawVisualJson);
+      if (spec) {
+        result.push({
+          type: "visual",
+          spec,
+          visualIndex: visualCounter++,
+        });
+      }
+    }
+
+    cursor = match.index + match[0].length;
+  }
+
+  const trailingProse = bodyMarkdown.slice(cursor);
+  appendProseChunkBlocks(trailingProse, result, counters);
+
+  return result;
+}
+
+export function parseStoryBlocks(bodyMarkdown: string): StoryBlock[] {
+  return parseVisualStoryBlocks(bodyMarkdown).filter(
+    (b): b is StoryBlock => b.type !== "visual"
+  );
+}
+
+export function evaluateImplicitScrollCompletion(params: {
+  enableClosingQA: boolean;
+  scrollProgressRatio: number;
+  dwellSeconds: number;
+  alreadyCompleted: boolean;
+  minDwellSeconds?: number;
+  minScrollRatio?: number;
+}): {
+  shouldAutoComplete: boolean;
+  showManualFastSkimPrompt: boolean;
+} {
+  const {
+    enableClosingQA,
+    scrollProgressRatio,
+    dwellSeconds,
+    alreadyCompleted,
+    minDwellSeconds = 45,
+    minScrollRatio = 0.9,
+  } = params;
+
+  if (alreadyCompleted || enableClosingQA) {
+    return { shouldAutoComplete: false, showManualFastSkimPrompt: false };
+  }
+
+  if (scrollProgressRatio >= minScrollRatio) {
+    if (dwellSeconds >= minDwellSeconds) {
+      return { shouldAutoComplete: true, showManualFastSkimPrompt: false };
+    }
+    return { shouldAutoComplete: false, showManualFastSkimPrompt: true };
+  }
+
+  return { shouldAutoComplete: false, showManualFastSkimPrompt: false };
+}
+
+export function computeThreeSegmentProgress(
+  scrollRatio: number
+): [number, number, number] {
+  const clamped = Math.max(0, Math.min(1, scrollRatio));
+  const seg1 = Math.min(100, Math.round((clamped / (1 / 3)) * 100));
+  const seg2 =
+    clamped <= 1 / 3
+      ? 0
+      : Math.min(100, Math.round(((clamped - 1 / 3) / (1 / 3)) * 100));
+  const seg3 =
+    clamped <= 2 / 3
+      ? 0
+      : Math.min(100, Math.round(((clamped - 2 / 3) / (1 / 3)) * 100));
+  return [seg1, seg2, seg3];
+}
+</file>
+
+<file path="components/TranceReader.tsx" action="update">
+import React from "react";
+import { parseStoryBlocks } from "@/lib/reader-engine";
+
+export interface InlineToken {
+  kind: "text" | "bold" | "code" | "math";
+  value: string;
+}
+
+const LATEX_SYMBOL_MAP: Record<string, string> = {
+  "\\alpha": "α",
+  "\\beta": "β",
+  "\\gamma": "γ",
+  "\\Gamma": "Γ",
+  "\\delta": "δ",
+  "\\Delta": "Δ",
+  "\\epsilon": "ε",
+  "\\varepsilon": "ε",
+  "\\eta": "η",
+  "\\theta": "θ",
+  "\\Theta": "Θ",
+  "\\lambda": "λ",
+  "\\Lambda": "Λ",
+  "\\mu": "μ",
+  "\\pi": "π",
+  "\\Pi": "Π",
+  "\\rho": "ρ",
+  "\\sigma": "σ",
+  "\\Sigma": "Σ",
+  "\\tau": "τ",
+  "\\phi": "φ",
+  "\\Phi": "Φ",
+  "\\omega": "ω",
+  "\\Omega": "Ω",
+  "\\nabla": "∇",
+  "\\partial": "∂",
+  "\\infty": "∞",
+  "\\approx": "≈",
+  "\\neq": "≠",
+  "\\ne": "≠",
+  "\\le": "≤",
+  "\\leq": "≤",
+  "\\ge": "≥",
+  "\\geq": "≥",
+  "\\ll": "≪",
+  "\\gg": "≫",
+  "\\times": "×",
+  "\\cdot": "·",
+  "\\pm": "±",
+  "\\mp": "∓",
+  "\\rightarrow": "→",
+  "\\to": "→",
+  "\\leftarrow": "←",
+  "\\leftrightarrow": "↔",
+  "\\Rightarrow": "⇒",
+  "\\Leftrightarrow": "⇔",
+  "\\sum": "∑",
+  "\\prod": "∏",
+  "\\int": "∫",
+  "\\in": "∈",
+  "\\notin": "∉",
+  "\\subset": "⊂",
+  "\\subseteq": "⊆",
+  "\\lceil": "⌈",
+  "\\rceil": "⌉",
+  "\\lfloor": "⌊",
+  "\\rfloor": "⌋",
+  "\\log": "log",
+  "\\ln": "ln",
+  "\\exp": "exp",
+  "\\max": "max",
+  "\\min": "min",
+  "\\sin": "sin",
+  "\\cos": "cos",
+  "\\softmax": "softmax",
+  "\\quad": "  ",
+  "\\qquad": "    ",
+  "\\,": " ",
+  "\\;": " ",
+};
+
+/**
+ * Converts clean LaTeX math/chemical expressions (e.g. `\text{CO}_2`, `O(N \log N)`, `Q K^T / \sqrt{d_k}`)
+ * into crisp readable Unicode + React `<sub>`/`<sup>` elements with zero external dependencies.
+ */
+export function humanizeLatexString(rawLatex: string): string {
+  let out = rawLatex.trim();
+  for (let pass = 0; pass < 3; pass++) {
+    out = out.replace(
+      /\\(?:text|mathrm|mathbf|mathcal|textbf|textit|operatorname)\{([^{}]*)\}/g,
+      "\$1"
+    );
+    out = out.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, "(\$1)/(\$2)");
+    out = out.replace(/\\sqrt\{([^{}]*)\}/g, "√(\$1)");
+  }
+  for (const [cmd, sym] of Object.entries(LATEX_SYMBOL_MAP)) {
+    out = out.split(cmd).join(sym);
+  }
+  out = out.replace(/\\([{}%_&#])/g, "\$1");
+  return out.replace(/\\([a-zA-Z]+)/g, "\$1");
+}
+
+function renderSubSupSegments(cleaned: string): React.ReactNode {
+  const spaced = cleaned.replace(/\s*(=|≈|≠|≤|≥|→|⇒)\s*/g, " \$1 ");
+  const parts = spaced.split(
+    /(_{[^}]+}|_[a-zA-Z0-9]|\^{[^}]+}|\^[a-zA-Z0-9+-])/g
+  );
+  return parts.map((seg, i) => {
+    if (!seg) return null;
+    if (seg.startsWith("_")) {
+      const sub = seg.startsWith("_{") ? seg.slice(2, -1) : seg.slice(1);
+      return (
+        <sub key={i} className="text-[0.75em]">
+          {humanizeLatexString(sub)}
+        </sub>
+      );
+    }
+    if (seg.startsWith("^")) {
+      const sup = seg.startsWith("^{") ? seg.slice(2, -1) : seg.slice(1);
+      return (
+        <sup key={i} className="text-[0.75em]">
+          {humanizeLatexString(sup)}
+        </sup>
+      );
+    }
+    return <React.Fragment key={i}>{seg}</React.Fragment>;
+  });
+}
+
+function renderMathNodes(
+  rawLatex: string,
+  displayMode = false
+): React.ReactNode {
+  if (displayMode) {
+    // Render top-level \frac{num}{den} as true stacked fractions in display equations
+    const fracRegex = /\\frac\{([^{}]+)\}\{([^{}]+)\}/g;
+    if (fracRegex.test(rawLatex)) {
+      const nodes: React.ReactNode[] = [];
+      let cursor = 0;
+      fracRegex.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      let keyIdx = 0;
+      while ((match = fracRegex.exec(rawLatex)) !== null) {
+        const before = rawLatex.slice(cursor, match.index);
+        if (before) {
+          nodes.push(
+            <React.Fragment key={`m-${keyIdx++}`}>
+              {renderSubSupSegments(humanizeLatexString(before))}
+            </React.Fragment>
+          );
+        }
+        const num = match.at(1) ?? "";
+        const den = match.at(2) ?? "";
+        nodes.push(
+          <span
+            key={`f-${keyIdx++}`}
+            className="inline-flex flex-col items-center align-middle mx-1.5 leading-tight"
+          >
+            <span
+              className="px-1.5 pb-0.5 border-b text-[0.92em]"
+              style={{ borderColor: "var(--text-muted)" }}
+            >
+              {renderSubSupSegments(humanizeLatexString(num))}
+            </span>
+            <span className="px-1.5 pt-0.5 text-[0.92em]">
+              {renderSubSupSegments(humanizeLatexString(den))}
+            </span>
+          </span>
+        );
+        cursor = match.index + match[0].length;
+      }
+      const tail = rawLatex.slice(cursor);
+      if (tail) {
+        nodes.push(
+          <React.Fragment key={`m-${keyIdx++}`}>
+            {renderSubSupSegments(humanizeLatexString(tail))}
+          </React.Fragment>
+        );
+      }
+      return nodes;
+    }
+  }
+
+  return renderSubSupSegments(humanizeLatexString(rawLatex));
+}
+
+export function tokenizeInlineFormatting(text: string): InlineToken[] {
+  const parts = text.split(
+    /(\*\*[^*]+\*\*|`[^`]+`|\$\$[^$]+\$\$|\$[^$\n]+\$)/g
+  );
+  const tokens: InlineToken[] = [];
+
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      tokens.push({ kind: "bold", value: part.slice(2, -2) });
+    } else if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      tokens.push({ kind: "code", value: part.slice(1, -1) });
+    } else if (
+      part.startsWith("\$\$") &&
+      part.endsWith("\$\$") &&
+      part.length > 4
+    ) {
+      tokens.push({ kind: "math", value: part.slice(2, -2) });
+    } else if (part.startsWith("\$") && part.endsWith("\$") && part.length > 2) {
+      tokens.push({ kind: "math", value: part.slice(1, -1) });
+    } else {
+      tokens.push({ kind: "text", value: part });
+    }
+  }
+
+  return tokens;
+}
+
+export function renderInlineBold(text: string): React.ReactNode {
+  return tokenizeInlineFormatting(text).map((tok, idx) => {
+    if (tok.kind === "bold") {
+      return (
+        <strong
+          key={idx}
+          className="font-bold"
+          style={{ color: "var(--heading-orange)" }}
+        >
+          {tok.value}
+        </strong>
+      );
+    }
+    if (tok.kind === "code") {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 rounded-md border text-[0.86em] font-mono"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          {tok.value}
+        </code>
+      );
+    }
+    if (tok.kind === "math") {
+      return (
+        <span
+          key={idx}
+          className="px-1 py-0.5 rounded font-serif italic tracking-wide text-[1.03em]"
+        >
+          {renderMathNodes(tok.value, false)}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{tok.value}</React.Fragment>;
+  });
+}
+
+function parseMarkdownTable(
+  lines: string[]
+): { headers: string[]; rows: string[][] } | null {
+  if (lines.length < 3) return null;
+  const splitRow = (row: string) =>
+    row
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+
+  const [headerLine, separatorLine, ...bodyLines] = lines;
+  if (!headerLine || !separatorLine) return null;
+  const sepCells = splitRow(separatorLine);
+  if (
+    sepCells.length === 0 ||
+    !sepCells.every((c) => /^:?-{2,}:?$/.test(c))
+  ) {
+    return null;
+  }
+
+  const headers = splitRow(headerLine);
+  const rows = bodyLines.map(splitRow).filter((r) => r.length > 0);
+  if (headers.length === 0 || rows.length === 0) return null;
+  return { headers, rows };
+}
+
+interface ParsedListItem {
+  kind: "bullet" | "ordered";
+  textLines: string[];
+  children: ParsedListItem[];
+}
+
+function parseNestedList(rawLines: string[]): ParsedListItem[] | null {
+  const bulletRe = /^(?:[-*•◦▪])\s+(.*)$/;
+  const orderedRe = /^\d+[.)]\s+(.*)$/;
+
+  const nonEmpty = rawLines.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length === 0) return null;
+
+  const firstTrimmed = nonEmpty.at(0)?.trim() ?? "";
+  if (!bulletRe.test(firstTrimmed) && !orderedRe.test(firstTrimmed)) {
+    return null;
+  }
+
+  const rootItems: ParsedListItem[] = [];
+
+  for (const rawLine of nonEmpty) {
+    const indentMatch = rawLine.match(/^[ \t]*/);
+    const indent = (indentMatch?.at(0) ?? "").replace(/\t/g, "  ").length;
+    const trimmed = rawLine.trim();
+
+    const bMatch = trimmed.match(bulletRe);
+    const oMatch = trimmed.match(orderedRe);
+
+    if (indent >= 2 && rootItems.length > 0) {
+      const parent = rootItems.at(rootItems.length - 1)!;
+      if (bMatch || oMatch) {
+        parent.children.push({
+          kind: bMatch ? "bullet" : "ordered",
+          textLines: [(bMatch?.at(1) ?? oMatch?.at(1) ?? "").trim()],
+          children: [],
+        });
+      } else if (parent.children.length > 0) {
+        parent.children.at(parent.children.length - 1)!.textLines.push(trimmed);
+      } else {
+        parent.textLines.push(trimmed);
+      }
+      continue;
+    }
+
+    if (bMatch || oMatch) {
+      rootItems.push({
+        kind: bMatch ? "bullet" : "ordered",
+        textLines: [(bMatch?.at(1) ?? oMatch?.at(1) ?? "").trim()],
+        children: [],
+      });
+    } else if (rootItems.length > 0) {
+      rootItems.at(rootItems.length - 1)!.textLines.push(trimmed);
+    } else {
+      return null;
+    }
+  }
+
+  return rootItems.length > 0 ? rootItems : null;
+}
+
+function renderListTree(
+  items: ParsedListItem[],
+  depth = 0,
+  dataAttr: Record<string, number> = {}
+): React.ReactNode {
+  if (items.length === 0) return null;
+  const isOrdered = items.at(0)?.kind === "ordered";
+  const ListTag = isOrdered ? "ol" : "ul";
+
+  const listClass = isOrdered
+    ? depth === 0
+      ? "my-4 space-y-3 pl-6 list-decimal marker:font-extrabold marker:text-[var(--heading-orange)]"
+      : "mt-2 space-y-2 pl-5 list-decimal marker:font-bold marker:text-[var(--text-muted)] text-[0.96em]"
+    : depth === 0
+      ? "my-4 space-y-2.5 pl-5 list-disc marker:text-[var(--heading-orange)]"
+      : "mt-2 space-y-1.5 pl-5 list-[circle] marker:text-[var(--text-muted)] text-[0.96em]";
+
+  return (
+    <ListTag {...(depth === 0 ? dataAttr : {})} className={listClass}>
+      {items.map((item, idx) => (
+        <li key={idx} className="leading-[1.7] pl-1">
+          <div>{renderInlineBold(item.textLines.join(" "))}</div>
+          {item.children.length > 0 && renderListTree(item.children, depth + 1)}
+        </li>
+      ))}
+    </ListTag>
+  );
+}
+
+export function StoryParagraphBlock({
+  text,
+  paragraphIndex,
+}: {
+  text: string;
+  paragraphIndex?: number;
+}) {
+  const rawLines = text.split(/\r?\n/);
+  const trimmedWhole = text.trim();
+  if (!trimmedWhole) return null;
+
+  const dataAttr: Record<string, number> =
+    typeof paragraphIndex === "number"
+      ? { "data-paragraph-index": paragraphIndex }
+      : {};
+
+  // Horizontal divider
+  if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmedWhole)) {
+    return (
+      <hr
+        {...dataAttr}
+        className="my-6 border-0 border-t"
+        style={{ borderColor: "var(--border-subtle)" }}
+      />
+    );
+  }
+
+  // Fenced code / packet layout block
+  if (trimmedWhole.startsWith("```")) {
+    const firstNewline = trimmedWhole.indexOf("\n");
+    const lang =
+      firstNewline > 3 ? trimmedWhole.slice(3, firstNewline).trim() : "";
+    const body =
+      firstNewline !== -1
+        ? trimmedWhole
+            .slice(firstNewline + 1)
+            .replace(/\n?```\s*$/, "")
+            .trimEnd()
+        : trimmedWhole.replace(/^```|```$/g, "");
+
+    return (
+      <div
+        {...dataAttr}
+        data-no-card-swipe="true"
+        className="my-5 rounded-2xl border overflow-hidden"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        {lang && (
+          <div
+            className="px-4 py-1.5 border-b text-[11px] font-bold uppercase tracking-wider font-mono"
+            style={{
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+            }}
+          >
+            {lang}
+          </div>
+        )}
+        <pre className="p-4 text-[0.84em] leading-relaxed font-mono overflow-x-auto m-0">
+          <code>{body}</code>
+        </pre>
+      </div>
+    );
+  }
+
+  // Standalone display math block ($$...$$, single-line or multi-line)
+  if (
+    trimmedWhole.startsWith("\$\$") &&
+    trimmedWhole.endsWith("\$\$") &&
+    trimmedWhole.length > 4
+  ) {
+    const mathBody = trimmedWhole.slice(2, -2).trim();
+    return (
+      <div
+        {...dataAttr}
+        data-no-card-swipe="true"
+        className="my-5 px-5 py-4 rounded-2xl border text-center font-serif italic text-[1.08em] leading-relaxed overflow-x-auto"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        {renderMathNodes(mathBody, true)}
+      </div>
+    );
+  }
+
+  const nonEmptyTrimmed = rawLines.map((l) => l.trim()).filter(Boolean);
+
+  // Compact Markdown table
+  if (
+    nonEmptyTrimmed.length >= 3 &&
+    nonEmptyTrimmed.every((l) => /^\|.*\|$/.test(l))
+  ) {
+    const parsed = parseMarkdownTable(nonEmptyTrimmed);
+    if (parsed) {
+      return (
+        <div
+          {...dataAttr}
+          data-no-card-swipe="true"
+          className="my-5 overflow-x-auto rounded-2xl border"
+          style={{
+            borderColor: "var(--border-subtle)",
+            backgroundColor: "var(--bg-canvas)",
+          }}
+        >
+          <table className="w-full text-left text-sm border-collapse">
+            <thead>
+              <tr
+                className="border-b"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                {parsed.headers.map((h, i) => (
+                  <th
+                    key={i}
+                    className="px-3.5 py-2.5 font-extrabold text-xs uppercase tracking-wider"
+                    style={{
+                      color: "var(--heading-orange)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    {renderInlineBold(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {parsed.rows.map((row, rIdx) => (
+                <tr
+                  key={rIdx}
+                  className="border-b last:border-b-0"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  {parsed.headers.map((_, cIdx) => (
+                    <td
+                      key={cIdx}
+                      className="px-3.5 py-2.5 align-top leading-relaxed"
+                    >
+                      {renderInlineBold(row.at(cIdx) ?? "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+  }
+
+  // Blockquote / compact callout
+  if (
+    nonEmptyTrimmed.length > 0 &&
+    nonEmptyTrimmed.every((l) => /^>\s?/.test(l))
+  ) {
+    const quoteText = nonEmptyTrimmed
+      .map((l) => l.replace(/^>\s?/, ""))
+      .join(" ");
+    return (
+      <blockquote
+        {...dataAttr}
+        className="my-5 pl-4 pr-3.5 py-3 rounded-r-2xl border-l-4 text-[0.96em] leading-[1.7]"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderLeftColor: "var(--heading-orange)",
+        }}
+      >
+        {renderInlineBold(quoteText)}
+      </blockquote>
+    );
+  }
+
+  // Bullet or Numbered List (including nested sub-items)
+  const parsedList = parseNestedList(rawLines);
+  if (parsedList) {
+    return <>{renderListTree(parsedList, 0, dataAttr)}</>;
+  }
+
+  return <p {...dataAttr}>{renderInlineBold(trimmedWhole)}</p>;
+}
+
+export function RichMarkdownBlocks({ text }: { text: string }) {
+  const blocks = parseStoryBlocks(text);
+  return (
+    <div className="space-y-2.5">
+      {blocks.map((b, idx) =>
+        b.type === "heading" ? (
+          <h4
+            key={idx}
+            className="text-sm font-extrabold mt-3 mb-1"
+            style={{
+              color: "var(--heading-orange)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {renderInlineBold(b.text)}
+          </h4>
+        ) : (
+          <StoryParagraphBlock key={idx} text={b.text} />
+        )
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="app/globals.css" action="update">
+@import "tailwindcss";
+
+:root,
+[data-theme="parchment"] {
+  --bg-canvas: #F6F1E7;
+  --bg-card: #EFE8D8;
+  --text-body: #1F2124;
+  --text-muted: #6E6A61;
+  --accent-curiosity: #D95D39;
+  --accent-mastery: #2E7D5B;
+  --accent-like: #F59E0B;
+  --heading-orange: #EA580C;
+  --border-subtle: #DFD6C3;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="parchment"]) {
+    --bg-canvas: #12141A;
+    --bg-card: #1A1D26;
+    --text-body: #DED9CE;
+    --text-muted: #8A93A2;
+    --accent-curiosity: #F59E0B;
+    --accent-mastery: #10B981;
+    --accent-like: #F59E0B;
+    --heading-orange: #FB923C;
+    --border-subtle: #272B38;
+  }
+}
+
+[data-theme="midnight"] {
+  --bg-canvas: #12141A;
+  --bg-card: #1A1D26;
+  --text-body: #DED9CE;
+  --text-muted: #8A93A2;
+  --accent-curiosity: #F59E0B;
+  --accent-mastery: #10B981;
+  --accent-like: #F59E0B;
+  --heading-orange: #FB923C;
+  --border-subtle: #272B38;
+}
+
+/* Hide scrollbars globally while preserving smooth native touch/wheel scrolling */
+html,
+body,
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-body);
+  min-height: 100dvh;
+  overscroll-behavior-y: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Gemini-Enterprise-Grade Deep-Dive Typography & Spacing */
+.story-reader {
+  font-size: clamp(16.5px, 1.9vw, 18px);
+  line-height: 1.72;
+  max-width: 65ch;
+  letter-spacing: 0.01em;
+  margin-inline: auto;
+  padding-inline: 22px;
+}
+
+.story-reader p {
+  margin-bottom: 1.15em;
+}
+
+.story-reader h1 {
+  color: var(--heading-orange);
+}
+
+.story-reader h3 {
+  font-family: var(--font-heading), sans-serif;
+  font-weight: 800;
+  font-size: 1.24rem;
+  line-height: 1.35;
+  margin-top: 2em;
+  margin-bottom: 0.75em;
+  padding-left: 0.7rem;
+  color: var(--heading-orange);
+  border-left: 3px solid var(--heading-orange);
+}
+
+/* Tactile Card Deck, Emerald Stamp & Amber Like Micro-Animations */
+.card-touch-surface {
+  touch-action: manipulation;
+}
+
+@keyframes emeraldStampPop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.14);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes amberLikeBurst {
+  0% {
+    transform: scale(0.55) translateY(4px);
+    opacity: 0;
+  }
+  50% {
+    transform: scale(1.18) translateY(-2px);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes cardDealIn {
+  0% {
+    transform: translate3d(22px, 0, 0);
+    opacity: 0.25;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.animate-emerald-stamp {
+  animation: emeraldStampPop 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-amber-burst {
+  animation: amberLikeBurst 340ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-card-deal {
+  animation: cardDealIn 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+</file>
+
+<file path="lib/llm-pipeline.ts" action="patch">
+<<<<<<< SEARCH
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: "Please paste the Stage 2 module output from your LLM.",
+    };
+  }
+
+  const blockRegex =
+    /===NODE:\s*([^\n=]+?)\s*===([\s\S]*?)(?====NODE:|===END_NODE===|$)/gi;
+=======
+  const trimmed = rawInput
+    .trim()
+    .replace(
+      /^[ \t]*(?:—|–|--+)\s*(GK|BODY|TWIST|CHECK|QUESTION(?:_\d+)?)\s*(?:—|–|--+)[ \t]*$/gim,
+      "---\$1---"
+    );
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: "Please paste the Stage 2 module output from your LLM.",
+    };
+  }
+
+  const blockRegex =
+    /===NODE:\s*([^\n=]+?)\s*===([\s\S]*?)(?====NODE:|===END_NODE===|$)/gi;
+>>>>>>> REPLACE
+</file>
+
+<file path="components/PlanStudio.tsx" action="patch">
+<<<<<<< SEARCH [lines 44-50]
+import {
+  buildEpisodeBatchOutbox,
+  buildPathUpsertOutbox,
+  enqueueSyncMutations,
+} from "@/lib/sync-client";
+=======
+import {
+  buildEpisodeBatchOutbox,
+  buildPathUpsertOutbox,
+  enqueueSyncMutations,
+} from "@/lib/sync-client";
+import { resolvePastedStage2Input } from "@/lib/clipboard-markdown";
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 132-141]
+  const [pasteDrawerOpen, setPasteDrawerOpen] = useState(false);
+  const [stage2RawInput, setStage2RawInput] = useState("");
+  const [stage2Copied, setStage2Copied] = useState(false);
+  const [singleNodeCopied, setSingleNodeCopied] = useState(false);
+  const [stage2Message, setStage2Message] = useState<{
+    type: "error" | "success";
+    text: string;
+  } | null>(null);
+=======
+  const [pasteDrawerOpen, setPasteDrawerOpen] = useState(false);
+  const [stage2RawInput, setStage2RawInput] = useState("");
+  const [richPasteConverted, setRichPasteConverted] = useState(false);
+  const [stage2Copied, setStage2Copied] = useState(false);
+  const [singleNodeCopied, setSingleNodeCopied] = useState(false);
+  const [stage2Message, setStage2Message] = useState<{
+    type: "error" | "success";
+    text: string;
+  } | null>(null);
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 1635-1652]
+            <form onSubmit={handlePasteStage2Batch} className="space-y-4">
+              <textarea
+                rows={10}
+                required
+                value={stage2RawInput}
+                onChange={(e) => setStage2RawInput(e.target.value)}
+                placeholder="===NODE: ep_01===&#10;---GK---&#10;---BODY---&#10;Opening setup...&#10;:::visual&#10;{&quot;type&quot;:&quot;architecture_flow&quot;,...}&#10;:::&#10;### Sub-Heading..."
+                className="w-full p-3.5 rounded-xl border text-xs font-mono outline-none"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              />
+=======
+            <form onSubmit={handlePasteStage2Batch} className="space-y-4">
+              <textarea
+                rows={10}
+                required
+                value={stage2RawInput}
+                onChange={(e) => {
+                  setStage2RawInput(e.target.value);
+                  if (!e.target.value) setRichPasteConverted(false);
+                }}
+                onPaste={(e) => {
+                  const html = e.clipboardData?.getData("text/html") ?? "";
+                  const plainText =
+                    e.clipboardData?.getData("text/plain") ?? "";
+                  const resolved = resolvePastedStage2Input({
+                    html,
+                    plainText,
+                  });
+                  if (resolved.usedRichHtml) {
+                    e.preventDefault();
+                    const el = e.currentTarget;
+                    const start = el.selectionStart ?? stage2RawInput.length;
+                    const end = el.selectionEnd ?? stage2RawInput.length;
+                    const nextVal =
+                      stage2RawInput.slice(0, start) +
+                      resolved.text +
+                      stage2RawInput.slice(end);
+                    setStage2RawInput(nextVal);
+                    setRichPasteConverted(true);
+                  }
+                }}
+                placeholder="===NODE: ep_01===&#10;---GK---&#10;---BODY---&#10;Paste directly from Gemini Enterprise, ChatGPT, or raw Markdown..."
+                className="w-full p-3.5 rounded-xl border text-xs font-mono outline-none"
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              />
+
+              {richPasteConverted && (
+                <div
+                  className="px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2"
+                  style={{
+                    backgroundColor: "var(--bg-card)",
+                    borderColor: "var(--accent-mastery)",
+                    color: "var(--accent-mastery)",
+                  }}
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  Preserved rich formatting from clipboard (headings, orange
+                  bolding, spaced lists, tables &amp; equations).
+                </div>
+              )}
+>>>>>>> REPLACE
+</file>
+
+<file path="components/CardDeckReader.tsx" action="patch">
+<<<<<<< SEARCH [lines 60-69]
+import {
+  renderInlineBold,
+  StoryParagraphBlock,
+} from "@/components/TranceReader";
+=======
+import {
+  renderInlineBold,
+  RichMarkdownBlocks,
+  StoryParagraphBlock,
+} from "@/components/TranceReader";
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 1106-1114]
+        ) : stage === "content" ? (
+          <div className="px-3 sm:px-5 pt-6 pb-20 max-w-2xl mx-auto">
+=======
+        ) : stage === "content" ? (
+          <div className="px-3 sm:px-5 pt-6 pb-20 max-w-3xl mx-auto">
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 1205-1217]
+                          {item.heading && <h3>{item.heading}</h3>}
+                          {item.paragraphs.map((p) => (
+                            <StoryParagraphBlock
+                              key={p.paragraphIndex}
+                              text={p.text}
+                              paragraphIndex={p.paragraphIndex}
+                            />
+                          ))}
+=======
+                          {item.heading && (
+                            <h3>{renderInlineBold(item.heading)}</h3>
+                          )}
+                          {item.paragraphs.map((p) => (
+                            <StoryParagraphBlock
+                              key={p.paragraphIndex}
+                              text={p.text}
+                              paragraphIndex={p.paragraphIndex}
+                            />
+                          ))}
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 1250-1275]
+                            <p className="text-base font-medium mb-0 leading-relaxed">
+                              {renderInlineBold(episode.twistCallout)}
+                            </p>
+=======
+                            <div className="text-base font-medium leading-relaxed">
+                              <RichMarkdownBlocks text={episode.twistCallout} />
+                            </div>
+>>>>>>> REPLACE
+</file>
+
+<file path="components/FeedStream.tsx" action="patch">
+<<<<<<< SEARCH [lines 1-65]
+import {
+  renderInlineBold,
+  StoryParagraphBlock,
+} from "@/components/TranceReader";
+=======
+import {
+  renderInlineBold,
+  RichMarkdownBlocks,
+  StoryParagraphBlock,
+} from "@/components/TranceReader";
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 574-580]
+        ) : (
+          <div className="px-3 sm:px-5 pt-6 pb-20 max-w-2xl mx-auto">
+=======
+        ) : (
+          <div className="px-3 sm:px-5 pt-6 pb-20 max-w-3xl mx-auto">
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 670-681]
+                          {item.heading && <h3>{item.heading}</h3>}
+                          {item.paragraphs.map((p) => (
+                            <StoryParagraphBlock
+                              key={p.paragraphIndex}
+                              text={p.text}
+                            />
+                          ))}
+=======
+                          {item.heading && (
+                            <h3>{renderInlineBold(item.heading)}</h3>
+                          )}
+                          {item.paragraphs.map((p) => (
+                            <StoryParagraphBlock
+                              key={p.paragraphIndex}
+                              text={p.text}
+                            />
+                          ))}
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 718-726]
+                            <p className="text-base font-medium mb-0 leading-relaxed">
+                              {renderInlineBold(episode.twistCallout)}
+                            </p>
+=======
+                            <div className="text-base font-medium leading-relaxed">
+                              <RichMarkdownBlocks text={episode.twistCallout} />
+                            </div>
+>>>>>>> REPLACE
+</file>
+
+<file path="components/Stage3QuestionCard.tsx" action="patch">
+<<<<<<< SEARCH [lines 5-12]
+import { renderInlineBold } from "@/components/TranceReader";
+=======
+import {
+  renderInlineBold,
+  RichMarkdownBlocks,
+} from "@/components/TranceReader";
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 360-385]
+              <p className="text-xs sm:text-sm leading-relaxed mb-0">
+                {renderInlineBold(question.keyConsiderations)}
+              </p>
+=======
+              <div className="text-xs sm:text-sm leading-relaxed">
+                <RichMarkdownBlocks text={question.keyConsiderations} />
+              </div>
+>>>>>>> REPLACE
+</file>
+
+<file path="tests/visual-dsl-and-parser.test.ts" action="patch">
+<<<<<<< SEARCH
+import {
+  buildStage1BlueprintPrompt,
+  buildStage2BatchPrompt,
+  parseStage1Blueprint,
+} from "@/lib/llm-pipeline";
+=======
+import {
+  buildStage1BlueprintPrompt,
+  buildStage2BatchPrompt,
+  parseStage1Blueprint,
+  parseStage2Episodes,
+} from "@/lib/llm-pipeline";
+import { resolvePastedStage2Input } from "@/lib/clipboard-markdown";
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH
+    expect(structuredParagraphs.at(3)?.text).toContain(
+      "| Field | Bits |\n|---|---|\n| Port | 16 |"
+    );
+  });
+});
+=======
+    expect(structuredParagraphs.at(3)?.text).toContain(
+      "| Field | Bits |\n|---|---|\n| Port | 16 |"
+    );
+  });
+
+  it("preserves Gemini Enterprise rich HTML clipboard formatting (bold, headings, loose/nested lists, KaTeX math, tables, and visuals)", () => {
+    const geminiHtml = [
+      "<p>===NODE: ep_01===</p>",
+      "<p>---GK---</p>",
+      '<ul><li><p><strong style="font-weight:700">Packet:</strong> Network-layer protocol data unit.</p></li></ul>',
+      "<p>---BODY---</p>",
+      "<p>Why does upgrading a link from <code>1 Gbps</code> to <code>10 Gbps</code> sometimes yield <strong>zero</strong> speedup?</p>",
+      "<h3><strong>1. Four Components of Delay</strong></h3>",
+      "<p>Every packet encounters four distinct delays:</p>",
+      "<ol>",
+      '<li><p><strong>Processing Delay (<span class="katex"><span class="katex-mathml"><math><annotation encoding="application/x-tex">d_{\\text{proc}}</annotation></math></span><span class="katex-html" aria-hidden="true">dproc</span></span>):</strong> Header inspection time.</p><ul><li><p>Typically microseconds in silicon.</p></li></ul></li>',
+      "<li><p><strong>Transmission Delay:</strong> Pushing bits onto the link.</p></li>",
+      "</ol>",
+      '<div class="katex-display"><span class="katex"><annotation encoding="application/x-tex">d_{\\text{trans}} = \\frac{L}{R}</annotation><span class="katex-html">L/R</span></span></div>',
+      '<p>:::visual<br>{"type":"state_cells","title":"Buffer","frames":[{"title":"F1","caption":"Cap","cells":[{"label":"Slot","value":"OK","state":"active"}]}]}<br>:::</p>',
+      "<p>---TWIST---</p>",
+      "<p>TYPE: production_pitfall</p>",
+      "<p>TEXT: Small payloads are RTT-bound rather than bandwidth-bound.</p>",
+      "<p>===END_NODE===</p>",
+    ].join("");
+
+    const strippedPlain =
+      "===NODE: ep_01===\n---GK---\nPacket: Network-layer protocol data unit.\n---BODY---\nWhy does upgrading a link...";
+
+    const resolved = resolvePastedStage2Input({
+      html: geminiHtml,
+      plainText: strippedPlain,
+    });
+
+    expect(resolved.usedRichHtml).toBe(true);
+    expect(resolved.text).toContain("### 1. Four Components of Delay");
+    expect(resolved.text).toContain("**zero**");
+    expect(resolved.text).toContain("$d_{\\text{proc}}$");
+    expect(resolved.text).not.toContain("dproc");
+    expect(resolved.text).toContain("$$\nd_{\\text{trans}} = \\frac{L}{R}\n$$");
+    expect(resolved.text).toContain("   - Typically microseconds in silicon.");
+
+    const parsedEp = parseStage2Episodes(resolved.text, new Set(["ep_01"]));
+    expect(parsedEp.ok).toBe(true);
+    if (parsedEp.ok) {
+      const ep = parsedEp.episodes.at(0)!;
+      expect(ep.gkNotes.at(0)).toContain("**Packet:**");
+      const storyBlocks = parseVisualStoryBlocks(ep.bodyMarkdown);
+      expect(storyBlocks.some((b) => b.type === "heading")).toBe(true);
+      expect(storyBlocks.some((b) => b.type === "visual")).toBe(true);
+    }
+  });
+});
+>>>>>>> REPLACE
+</file>
+
+<command cwd="." reason="Run all unit tests, TypeScript check, and ESLint to verify rich clipboard conversion and Gemini-Enterprise reader formatting">
+npm test && npx tsc --noEmit && npm run lint
+</command>
+
+<patch_complete />

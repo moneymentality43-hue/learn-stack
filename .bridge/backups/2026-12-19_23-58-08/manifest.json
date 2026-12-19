@@ -1,0 +1,72 @@
+{
+  "runId": "2026-12-19_23-58-08",
+  "timestamp": "2026-12-19T18:28:10.403Z",
+  "summary": "Re-apply the complete Gemini-Enterprise rich clipboard + Markdown/LaTeX block parser + reader typography upgrade, using action=\"update\" on tests/visual-dsl-and-parser.test.ts.",
+  "entries": [
+    {
+      "path": "lib/clipboard-markdown.ts",
+      "action": "create",
+      "existedBefore": false
+    },
+    {
+      "path": "prompt/stage2-episode.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/prompt/stage2-episode.ts"
+    },
+    {
+      "path": "lib/reader-engine.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/reader-engine.ts"
+    },
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/TranceReader.tsx"
+    },
+    {
+      "path": "app/globals.css",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/app/globals.css"
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "components/PlanStudio.tsx",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/components/PlanStudio.tsx"
+    },
+    {
+      "path": "components/CardDeckReader.tsx",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/components/CardDeckReader.tsx"
+    },
+    {
+      "path": "components/FeedStream.tsx",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/components/FeedStream.tsx"
+    },
+    {
+      "path": "components/Stage3QuestionCard.tsx",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/components/Stage3QuestionCard.tsx"
+    },
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-dsl-and-parser.test.ts"
+    }
+  ]
+}

@@ -5,7 +5,10 @@ import { Check, Copy, Lightbulb, Lock, ArrowRight } from "lucide-react";
 import type { LocalQuestionResponse, Stage3Question } from "@/lib/db";
 import { EmeraldCheckStamp } from "@/components/EmeraldCheckStamp";
 import { LikeableBlock } from "@/components/LikeableBlock";
-import { renderInlineBold } from "@/components/TranceReader";
+import {
+  renderInlineBold,
+  RichMarkdownBlocks,
+} from "@/components/TranceReader";
 
 interface Stage3QuestionCardProps {
   question: Stage3Question;
@@ -381,9 +384,9 @@ export function Stage3QuestionCard({
                 <Lightbulb className="w-3.5 h-3.5" />
                 Key Considerations to Compare Against
               </div>
-              <p className="text-xs sm:text-sm leading-relaxed mb-0">
-                {renderInlineBold(question.keyConsiderations)}
-              </p>
+              <div className="text-xs sm:text-sm leading-relaxed">
+                <RichMarkdownBlocks text={question.keyConsiderations} />
+              </div>
             </div>
           )}
 

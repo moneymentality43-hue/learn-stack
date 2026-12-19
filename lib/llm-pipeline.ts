@@ -519,7 +519,12 @@ export function parseStage2Episodes(
   rawInput: string,
   validNodeKeys: Set<string>
 ): EpisodeBatchParseResult {
-  const trimmed = rawInput.trim();
+  const trimmed = rawInput
+    .trim()
+    .replace(
+      /^[ \t]*(?:—|–|--+)\s*(GK|BODY|TWIST|CHECK|QUESTION(?:_\d+)?)\s*(?:—|–|--+)[ \t]*$/gim,
+      "---$1---"
+    );
   if (!trimmed) {
     return {
       ok: false,

@@ -113,14 +113,20 @@ export function sanitizeAntiBionicBold(markdown: string): string {
     .replace(/([A-Za-z]+)\*\*([A-Za-z]+)\*\*/g, "$1$2");
 }
 
-type ProseLineKind = "prose" | "bullet" | "ordered" | "table" | "quote";
+const BULLET_MARKER_RE = /^(?:[-*•◦▪])\s+/;
+const ORDERED_MARKER_RE = /^\d+[.)]\s+/;
 
-function classifyProseLine(line: string): ProseLineKind {
-  if (/^[-*•]\s+/.test(line)) return "bullet";
-  if (/^\d+\.\s+/.test(line)) return "ordered";
-  if (/^\|.*\|$/.test(line)) return "table";
-  if (/^>\s?/.test(line)) return "quote";
-  return "prose";
+function cleanHeadingText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^\*\*([^*]+)\*\*$/, "$1")
+    .trim();
+}
+
+function getIndentWidth(rawLine: string): number {
+  const match = rawLine.match(/^[ \t]*/);
+  const ws = match?.at(0) ?? "";
+  return ws.replace(/\t/g, "  ").length;
 }
 
 function appendProseChunkBlocks(
@@ -128,66 +134,213 @@ function appendProseChunkBlocks(
   target: VisualStoryBlock[],
   counters: { paragraphIndex: number }
 ): void {
-  const sanitized = sanitizeAntiBionicBold(proseChunk).trim();
-  if (!sanitized) return;
+  const sanitized = sanitizeAntiBionicBold(proseChunk);
+  if (!sanitized.trim()) return;
 
-  const rawBlocks = sanitized.split(/\n\s*\n/);
+  const rawLines = sanitized.replace(/\r\n/g, "\n").split("\n");
+  const emitParagraph = (text: string) => {
+    const cleaned = text.trimEnd();
+    if (!cleaned.trim()) return;
+    target.push({
+      type: "paragraph",
+      text: cleaned,
+      paragraphIndex: counters.paragraphIndex++,
+    });
+  };
 
-  for (const rawBlock of rawBlocks) {
-    const lines = rawBlock
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (lines.length === 0) continue;
+  let idx = 0;
+  let proseBuffer: string[] = [];
 
-    let buffer: string[] = [];
-    let bufferKind: ProseLineKind | null = null;
+  const flushProse = () => {
+    if (proseBuffer.length > 0) {
+      emitParagraph(proseBuffer.join(" "));
+      proseBuffer = [];
+    }
+  };
 
-    const flushBuffer = () => {
-      if (buffer.length > 0) {
-        const joiner = bufferKind === "prose" ? " " : "\n";
-        target.push({
-          type: "paragraph",
-          text: buffer.join(joiner),
-          paragraphIndex: counters.paragraphIndex++,
-        });
-        buffer = [];
-        bufferKind = null;
-      }
-    };
+  while (idx < rawLines.length) {
+    const rawLine = rawLines.at(idx) ?? "";
+    const trimmed = rawLine.trim();
 
-    for (const line of lines) {
-      const headingMatch = line.match(/^#{2,4}\s+(.+)$/);
-      if (headingMatch) {
-        flushBuffer();
-        const [, headingText] = headingMatch;
-        if (headingText) {
-          target.push({ type: "heading", text: headingText.trim() });
-        }
-        continue;
-      }
-
-      const standaloneBoldHeadingMatch = line.match(/^\*\*([^*\n]{2,90})\*\*$/);
-      if (standaloneBoldHeadingMatch) {
-        const [, boldHeadingText] = standaloneBoldHeadingMatch;
-        const cleanedHeading = boldHeadingText?.trim() ?? "";
-        if (cleanedHeading && !/[.!?]$/.test(cleanedHeading)) {
-          flushBuffer();
-          target.push({ type: "heading", text: cleanedHeading });
-          continue;
-        }
-      }
-
-      const lineKind = classifyProseLine(line);
-      if (bufferKind !== null && bufferKind !== lineKind) {
-        flushBuffer();
-      }
-      bufferKind = lineKind;
-      buffer.push(line);
+    if (!trimmed) {
+      flushProse();
+      idx++;
+      continue;
     }
 
-    flushBuffer();
+    if (trimmed.startsWith("```")) {
+      flushProse();
+      const codeLines: string[] = [trimmed];
+      idx++;
+      while (idx < rawLines.length) {
+        const nextRaw = rawLines.at(idx) ?? "";
+        codeLines.push(nextRaw);
+        idx++;
+        if (nextRaw.trim().startsWith("```")) {
+          break;
+        }
+      }
+      emitParagraph(codeLines.join("\n"));
+      continue;
+    }
+
+    if (trimmed.startsWith("$$")) {
+      flushProse();
+      if (trimmed.length > 4 && trimmed.endsWith("$$")) {
+        emitParagraph(trimmed);
+        idx++;
+        continue;
+      }
+      const mathLines: string[] = [trimmed];
+      idx++;
+      while (idx < rawLines.length) {
+        const nextTrim = (rawLines.at(idx) ?? "").trim();
+        mathLines.push(nextTrim);
+        idx++;
+        if (nextTrim.endsWith("$$")) {
+          break;
+        }
+      }
+      emitParagraph(mathLines.join("\n"));
+      continue;
+    }
+
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushProse();
+      emitParagraph("---");
+      idx++;
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      flushProse();
+      const headingText = cleanHeadingText(headingMatch.at(1) ?? "");
+      if (headingText) {
+        target.push({ type: "heading", text: headingText });
+      }
+      idx++;
+      continue;
+    }
+
+    const standaloneBoldMatch = trimmed.match(/^\*\*([^*\n]{2,90})\*\*$/);
+    if (standaloneBoldMatch) {
+      const candidate = (standaloneBoldMatch.at(1) ?? "").trim();
+      if (candidate && !/[.!?:]$/.test(candidate)) {
+        flushProse();
+        target.push({ type: "heading", text: candidate });
+        idx++;
+        continue;
+      }
+    }
+
+    if (/^\|.*\|$/.test(trimmed)) {
+      flushProse();
+      const tableLines: string[] = [];
+      while (idx < rawLines.length) {
+        const tLine = (rawLines.at(idx) ?? "").trim();
+        if (/^\|.*\|$/.test(tLine)) {
+          tableLines.push(tLine);
+          idx++;
+        } else {
+          break;
+        }
+      }
+      emitParagraph(tableLines.join("\n"));
+      continue;
+    }
+
+    if (/^>\s?/.test(trimmed)) {
+      flushProse();
+      const quoteLines: string[] = [];
+      while (idx < rawLines.length) {
+        const qLine = (rawLines.at(idx) ?? "").trim();
+        if (/^>\s?/.test(qLine)) {
+          quoteLines.push(qLine);
+          idx++;
+        } else {
+          break;
+        }
+      }
+      emitParagraph(quoteLines.join("\n"));
+      continue;
+    }
+
+    const isTopBullet = BULLET_MARKER_RE.test(trimmed);
+    const isTopOrdered = ORDERED_MARKER_RE.test(trimmed);
+    if (isTopBullet || isTopOrdered) {
+      flushProse();
+      const rootKind: "bullet" | "ordered" = isTopBullet ? "bullet" : "ordered";
+      const listLines: string[] = [];
+
+      while (idx < rawLines.length) {
+        const curRaw = rawLines.at(idx) ?? "";
+        const curTrim = curRaw.trim();
+        const curIndent = getIndentWidth(curRaw);
+
+        if (!curTrim) {
+          let look = idx + 1;
+          while (
+            look < rawLines.length &&
+            !(rawLines.at(look) ?? "").trim()
+          ) {
+            look++;
+          }
+          const nextRaw = rawLines.at(look) ?? "";
+          const nextTrim = nextRaw.trim();
+          const nextIndent = getIndentWidth(nextRaw);
+          const nextIsBullet = BULLET_MARKER_RE.test(nextTrim);
+          const nextIsOrdered = ORDERED_MARKER_RE.test(nextTrim);
+
+          const continuesSameRootList =
+            (rootKind === "bullet" && nextIsBullet && nextIndent < 2) ||
+            (rootKind === "ordered" && nextIsOrdered && nextIndent < 2);
+          const continuesIndentedChild =
+            nextIndent >= 2 &&
+            (nextIsBullet ||
+              nextIsOrdered ||
+              (!/^#{1,6}\s+/.test(nextTrim) && !nextTrim.startsWith(":::")));
+
+          if (continuesSameRootList || continuesIndentedChild) {
+            idx = look;
+            continue;
+          }
+          break;
+        }
+
+        const curIsBullet = BULLET_MARKER_RE.test(curTrim);
+        const curIsOrdered = ORDERED_MARKER_RE.test(curTrim);
+
+        if (curIndent >= 2) {
+          const normalizedIndent = "  ".repeat(
+            Math.min(3, Math.max(1, Math.floor(curIndent / 2)))
+          );
+          listLines.push(`${normalizedIndent}${curTrim}`);
+          idx++;
+          continue;
+        }
+
+        if (
+          (rootKind === "bullet" && curIsBullet) ||
+          (rootKind === "ordered" && curIsOrdered)
+        ) {
+          listLines.push(curTrim);
+          idx++;
+          continue;
+        }
+
+        break;
+      }
+
+      emitParagraph(listLines.join("\n"));
+      continue;
+    }
+
+    proseBuffer.push(trimmed);
+    idx++;
   }
+
+  flushProse();
 }
 
 export function parseVisualStoryBlocks(
