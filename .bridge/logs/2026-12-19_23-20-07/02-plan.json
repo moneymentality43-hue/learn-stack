@@ -1,0 +1,38 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Highlight **bold** text in orange automatically in TranceReader.tsx, promote standalone **Heading** lines in lib/reader-engine.ts, add breathing room in app/globals.css, and simplify Rule 2 in prompt/stage2-episode.ts for minimal token overhead.",
+  "files": [
+    {
+      "path": "prompt/stage2-episode.ts",
+      "action": "patch",
+      "content": "<<<<<<< SEARCH\n    \"2. DYNAMIC FORMAT-BY-FUNCTION (DO NOT RESTRICT TO PROSE PARAGRAPHS):\",\n    \"   Start each major section with a clear `### Section Heading` (highlighted in orange in the reader) and format the text into clear, sensible structures based on what makes each part easiest to read and understand—use short paragraphs for core intuition, bullet points for properties or key facts, numbered lists for step-by-step mechanics, and compact tables for comparisons.\",\n=======\n    \"2. DYNAMIC FORMAT-BY-FUNCTION (DO NOT RESTRICT TO PROSE PARAGRAPHS):\",\n    \"   Use `###` for section headings and `**bold**` for key terms or titles (both highlight in orange automatically). Format text into clear, well-spaced structures—short paragraphs for intuition, bullets for properties/key facts, numbered lists for step-by-step mechanics, and compact tables for comparisons. Space content out by breaking long text onto new lines or points so nothing feels cluttered.\",\n>>>>>>> REPLACE"
+    },
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "patch",
+      "content": "<<<<<<< SEARCH\n    if (tok.kind === \"bold\") {\n      return (\n        <strong key={idx} className=\"font-bold\">\n          {tok.value}\n        </strong>\n      );\n    }\n=======\n    if (tok.kind === \"bold\") {\n      return (\n        <strong\n          key={idx}\n          className=\"font-bold\"\n          style={{ color: \"var(--heading-orange)\" }}\n        >\n          {tok.value}\n        </strong>\n      );\n    }\n>>>>>>> REPLACE"
+    },
+    {
+      "path": "lib/reader-engine.ts",
+      "action": "patch",
+      "content": "<<<<<<< SEARCH\n    for (const line of lines) {\n      const headingMatch = line.match(/^#{2,4}\\s+(.+)$/);\n      if (headingMatch) {\n        flushBuffer();\n        const [, headingText] = headingMatch;\n        if (headingText) {\n          target.push({ type: \"heading\", text: headingText.trim() });\n        }\n        continue;\n      }\n\n      const lineKind = classifyProseLine(line);\n=======\n    for (const line of lines) {\n      const headingMatch = line.match(/^#{2,4}\\s+(.+)$/);\n      if (headingMatch) {\n        flushBuffer();\n        const [, headingText] = headingMatch;\n        if (headingText) {\n          target.push({ type: \"heading\", text: headingText.trim() });\n        }\n        continue;\n      }\n\n      const standaloneBoldHeadingMatch = line.match(/^\\*\\*([^*\\n]{2,90})\\*\\*$/);\n      if (standaloneBoldHeadingMatch) {\n        const [, boldHeadingText] = standaloneBoldHeadingMatch;\n        const cleanedHeading = boldHeadingText?.trim() ?? \"\";\n        if (cleanedHeading && !/[.!?]$/.test(cleanedHeading)) {\n          flushBuffer();\n          target.push({ type: \"heading\", text: cleanedHeading });\n          continue;\n        }\n      }\n\n      const lineKind = classifyProseLine(line);\n>>>>>>> REPLACE"
+    },
+    {
+      "path": "app/globals.css",
+      "action": "patch",
+      "content": "<<<<<<< SEARCH\n.story-reader {\n  font-size: clamp(18.5px, 2.2vw, 20px);\n  line-height: 1.5;\n  max-width: 52ch;\n  letter-spacing: 0.015em;\n  margin-inline: auto;\n  padding-inline: 20px;\n}\n\n.story-reader p {\n  margin-bottom: 1.15em;\n}\n=======\n.story-reader {\n  font-size: clamp(18.5px, 2.2vw, 20px);\n  line-height: 1.6;\n  max-width: 52ch;\n  letter-spacing: 0.015em;\n  margin-inline: auto;\n  padding-inline: 20px;\n}\n\n.story-reader p {\n  margin-bottom: 1.3em;\n}\n>>>>>>> REPLACE"
+    }
+  ],
+  "commands": [
+    {
+      "cwd": ".",
+      "reason": "Run unit tests, TypeScript typecheck, and ESLint to verify orange bold/heading styling and standalone bold heading parsing",
+      "command": "npm test && npx tsc --noEmit && npm run lint"
+    }
+  ],
+  "requestedFiles": [],
+  "requestFullRepo": false
+}

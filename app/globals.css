@@ -66,7 +66,7 @@ body {
 /* Evidence-Based Deep-Dive Typography */
 .story-reader {
   font-size: clamp(18.5px, 2.2vw, 20px);
-  line-height: 1.5;
+  line-height: 1.6;
   max-width: 52ch;
   letter-spacing: 0.015em;
   margin-inline: auto;
@@ -74,7 +74,7 @@ body {
 }
 
 .story-reader p {
-  margin-bottom: 1.15em;
+  margin-bottom: 1.3em;
 }
 
 .story-reader h1 {

@@ -167,6 +167,17 @@ function appendProseChunkBlocks(
         continue;
       }
 
+      const standaloneBoldHeadingMatch = line.match(/^\*\*([^*\n]{2,90})\*\*$/);
+      if (standaloneBoldHeadingMatch) {
+        const [, boldHeadingText] = standaloneBoldHeadingMatch;
+        const cleanedHeading = boldHeadingText?.trim() ?? "";
+        if (cleanedHeading && !/[.!?]$/.test(cleanedHeading)) {
+          flushBuffer();
+          target.push({ type: "heading", text: cleanedHeading });
+          continue;
+        }
+      }
+
       const lineKind = classifyProseLine(line);
       if (bufferKind !== null && bufferKind !== lineKind) {
         flushBuffer();

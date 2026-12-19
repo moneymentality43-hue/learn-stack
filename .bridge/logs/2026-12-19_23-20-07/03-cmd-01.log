@@ -1,0 +1,8 @@
+Command   : npm test && npx tsc --noEmit && npm run lint
+CWD       : .
+Reason    : Run unit tests, TypeScript typecheck, and ESLint to verify orange bold/heading styling and standalone bold heading parsing
+Status    : skipped
+Exit Code : null
+Timed Out : false
+Duration  : 0 ms
+------------------------------------------------------------

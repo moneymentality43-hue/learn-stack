@@ -119,7 +119,11 @@ export function renderInlineBold(text: string): React.ReactNode {
   return tokenizeInlineFormatting(text).map((tok, idx) => {
     if (tok.kind === "bold") {
       return (
-        <strong key={idx} className="font-bold">
+        <strong
+          key={idx}
+          className="font-bold"
+          style={{ color: "var(--heading-orange)" }}
+        >
           {tok.value}
         </strong>
       );

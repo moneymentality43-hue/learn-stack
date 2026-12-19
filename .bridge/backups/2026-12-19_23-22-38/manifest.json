@@ -1,0 +1,31 @@
+{
+  "runId": "2026-12-19_23-22-38",
+  "timestamp": "2026-12-19T17:52:41.097Z",
+  "summary": "Update prompt/stage2-episode.ts cleanly with action=\"update\" (simplifying Rule 2 to low-token ### / **bold** + spacing), highlight **bold** text in orange in TranceReader.tsx, promote standalone **Heading** lines in lib/reader-engine.ts, and increase reader line/paragraph spacing in app/globals.css.",
+  "entries": [
+    {
+      "path": "prompt/stage2-episode.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/prompt/stage2-episode.ts"
+    },
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/components/TranceReader.tsx"
+    },
+    {
+      "path": "lib/reader-engine.ts",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/reader-engine.ts"
+    },
+    {
+      "path": "app/globals.css",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/app/globals.css"
+    }
+  ]
+}
