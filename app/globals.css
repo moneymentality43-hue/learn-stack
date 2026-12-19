@@ -9,6 +9,7 @@
   --accent-curiosity: #D95D39;
   --accent-mastery: #2E7D5B;
   --accent-like: #F59E0B;
+  --heading-orange: #EA580C;
   --border-subtle: #DFD6C3;
 }
 
@@ -21,6 +22,7 @@
     --accent-curiosity: #F59E0B;
     --accent-mastery: #10B981;
     --accent-like: #F59E0B;
+    --heading-orange: #FB923C;
     --border-subtle: #272B38;
   }
 }
@@ -33,6 +35,7 @@
   --accent-curiosity: #F59E0B;
   --accent-mastery: #10B981;
   --accent-like: #F59E0B;
+  --heading-orange: #FB923C;
   --border-subtle: #272B38;
 }
 
@@ -74,6 +77,10 @@ body {
   margin-bottom: 1.15em;
 }
 
+.story-reader h1 {
+  color: var(--heading-orange);
+}
+
 .story-reader h3 {
   font-family: var(--font-heading), sans-serif;
   font-weight: 800;
@@ -82,7 +89,8 @@ body {
   margin-top: 2.2em;
   margin-bottom: 0.6em;
   padding-left: 0.65rem;
-  border-left: 3px solid var(--accent-curiosity);
+  color: var(--heading-orange);
+  border-left: 3px solid var(--heading-orange);
 }
 
 /* Tactile Card Deck, Emerald Stamp & Amber Like Micro-Animations */

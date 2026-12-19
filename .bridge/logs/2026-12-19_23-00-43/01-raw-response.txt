@@ -1,0 +1,11 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Requesting app/globals.css to inspect existing theme color tokens and .story-reader typography styles before styling titles and section headings in orange.
+</summary>
+
+<request_files>
+  <path>app/globals.css</path>
+</request_files>
+
+<patch_complete />

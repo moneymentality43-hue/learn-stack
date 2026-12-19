@@ -1,0 +1,15 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Requesting app/globals.css to inspect existing theme color tokens and .story-reader typography styles before styling titles and section headings in orange.",
+  "files": [],
+  "commands": [],
+  "requestedFiles": [
+    {
+      "path": "app/globals.css"
+    }
+  ],
+  "requestFullRepo": false
+}

@@ -1,0 +1,25 @@
+{
+  "runId": "2026-12-19_23-02-25",
+  "timestamp": "2026-12-19T17:32:34.202Z",
+  "summary": "Update prompt/stage2-episode.ts to the user's exact preferred Stage 2 prompt with dynamic placeholders and a minimal ### Section Heading cue, style Stage 2 module titles (h1) and section-start headings (h3) in theme-aware orange via app/globals.css, and update the Stage 2 prompt assertion in tests/visual-dsl-and-parser.test.ts.",
+  "entries": [
+    {
+      "path": "prompt/stage2-episode.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/prompt/stage2-episode.ts"
+    },
+    {
+      "path": "app/globals.css",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/app/globals.css"
+    },
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-dsl-and-parser.test.ts"
+    }
+  ]
+}

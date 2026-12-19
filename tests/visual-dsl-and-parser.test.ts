@@ -156,8 +156,8 @@ describe("Milestone 10 — Visual DSL Validators, Auto-Calibrated General Prompt
       "CALIBRATION & FIRST-PRINCIPLES RULES (READ FIRST):"
     );
     expect(stage2).toContain("THE INTRIGUE HOOK (DO NOT ANSWER IMMEDIATELY):");
-    expect(stage2).toContain("MANDATORY 4-STAGE BOTTOM-UP PROGRESSION");
     expect(stage2).toContain("DYNAMIC FORMAT-BY-FUNCTION");
+    expect(stage2).toContain("ZERO FLUFF & STRICT RELEVANCE:");
     expect(stage2).toContain(":::visual");
 
     // Verify dynamic Format-by-Function blocks (lists + micro-table) preserve line breaks
