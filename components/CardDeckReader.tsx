@@ -120,10 +120,12 @@ export function CardDeckReader({
   const [questionIndex, setQuestionIndex] = useState<number>(() =>
     Math.min(getNodeQuestionIndex(node), Math.max(0, questions.length - 1))
   );
+
   const [chromeVisible, setChromeVisible] = useState(false);
   const [gkOpen, setGkOpen] = useState(false);
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
+
   const [scrollRatio, setScrollRatio] = useState(0);
   const [maxScrollY, setMaxScrollY] = useState(0);
   const [dragX, setDragX] = useState(0);
@@ -131,7 +133,12 @@ export function CardDeckReader({
   const [moduleMastered, setModuleMastered] = useState(
     () => node.status === "completed" || node.status === "skipped"
   );
+  const [stampBanner, setStampBanner] = useState<{
+    label: string;
+    sublabel: string;
+  } | null>(null);
 
+  const advancingRef = useRef(false);
   const contentArticleRef = useRef<HTMLElement | null>(null);
   const initialRestoreDoneRef = useRef<string | null>(null);
   const prevScrollYRef = useRef(0);
@@ -210,6 +217,7 @@ export function CardDeckReader({
           : latest.lastParagraphIndex,
         updatedAt: now,
       };
+
       const updatedPath: LocalPath = {
         ...path,
         lastActiveNodeId:
@@ -302,6 +310,7 @@ export function CardDeckReader({
           return;
         }
       }
+
       initialRestoreDoneRef.current = node.id;
       window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
       prevScrollYRef.current = 0;
@@ -456,7 +465,7 @@ export function CardDeckReader({
   }, []);
 
   const handleAdvanceForward = useCallback(() => {
-    if (moduleMastered) return;
+    if (moduleMastered || advancingRef.current) return;
 
     if (!stageGate.allowed) {
       if (stageGate.reason) flashGateHint(stageGate.reason);
@@ -473,31 +482,57 @@ export function CardDeckReader({
       totalQuestions: questions.length,
     });
 
-    if (transition.completesNode) {
-      setModuleMastered(true);
+    const commitTransition = () => {
+      advancingRef.current = false;
+      setStampBanner(null);
+
+      if (transition.completesNode) {
+        setModuleMastered(true);
+        void persistNodeStageState({
+          nextStatus: "completed",
+          nextStage: transition.nextStage,
+          nextQuestionIndex: transition.nextQuestionIndex,
+          resetParagraph: true,
+        });
+        return;
+      }
+
+      setStage(transition.nextStage);
+      setQuestionIndex(transition.nextQuestionIndex);
+      setMaxUnlockedStage((prev) =>
+        STAGE_ORDER[transition.nextStage] > STAGE_ORDER[prev]
+          ? transition.nextStage
+          : prev
+      );
+
       void persistNodeStageState({
-        nextStatus: "completed",
+        nextStatus: "in_progress",
         nextStage: transition.nextStage,
         nextQuestionIndex: transition.nextQuestionIndex,
-        resetParagraph: true,
+        resetParagraph: transition.nextStage === "questions",
       });
+    };
+
+    if (stage === "content") {
+      advancingRef.current = true;
+      setStampBanner(
+        transition.completesNode
+          ? {
+              label: "Module Mastered",
+              sublabel: `${node.nodeKey} · ${node.microTitle}`,
+            }
+          : {
+              label: "Concept Read",
+              sublabel: `${questions.length} practice card${
+                questions.length > 1 ? "s" : ""
+              } unlocked`,
+            }
+      );
+      setTimeout(commitTransition, 650);
       return;
     }
 
-    setStage(transition.nextStage);
-    setQuestionIndex(transition.nextQuestionIndex);
-    setMaxUnlockedStage((prev) =>
-      STAGE_ORDER[transition.nextStage] > STAGE_ORDER[prev]
-        ? transition.nextStage
-        : prev
-    );
-
-    void persistNodeStageState({
-      nextStatus: "in_progress",
-      nextStage: transition.nextStage,
-      nextQuestionIndex: transition.nextQuestionIndex,
-      resetParagraph: transition.nextStage === "questions",
-    });
+    commitTransition();
   }, [
     moduleMastered,
     stageGate,
@@ -505,6 +540,8 @@ export function CardDeckReader({
     stage,
     questionIndex,
     questions.length,
+    node.nodeKey,
+    node.microTitle,
     persistNodeStageState,
   ]);
 
@@ -537,7 +574,6 @@ export function CardDeckReader({
 
   function handleTouchStart(e: React.TouchEvent) {
     if (gkOpen || checklistOpen) return;
-    // UC-3: Isolate touches inside interactive visual diagrams / sliders / focus modals
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-no-card-swipe="true"]')) {
       return;
@@ -657,6 +693,7 @@ export function CardDeckReader({
       status: "unlocked",
       updatedAt: now,
     };
+
     const existingResponses = await db.questionResponses
       .where("nodeId")
       .equals(node.id)
@@ -747,9 +784,10 @@ export function CardDeckReader({
               className="h-full transition-all duration-200"
               style={{
                 width: `${pct}%`,
-                backgroundColor: moduleMastered
-                  ? "var(--accent-mastery)"
-                  : "var(--accent-curiosity)",
+                backgroundColor:
+                  moduleMastered || Boolean(stampBanner)
+                    ? "var(--accent-mastery)"
+                    : "var(--accent-curiosity)",
               }}
             />
           </div>
@@ -807,6 +845,9 @@ export function CardDeckReader({
               const unlocked =
                 STAGE_ORDER[pill.id] <= STAGE_ORDER[maxUnlockedStage] ||
                 moduleMastered;
+              const completedPill =
+                moduleMastered ||
+                STAGE_ORDER[pill.id] < STAGE_ORDER[maxUnlockedStage];
 
               return (
                 <button
@@ -819,16 +860,24 @@ export function CardDeckReader({
                     setStage(pill.id);
                     setChromeVisible(false);
                   }}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap inline-flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                   style={{
                     backgroundColor: active
                       ? "var(--bg-canvas)"
                       : "transparent",
                     color: active
                       ? "var(--accent-curiosity)"
-                      : "var(--text-muted)",
+                      : completedPill
+                        ? "var(--accent-mastery)"
+                        : "var(--text-muted)",
                   }}
                 >
+                  {completedPill && (
+                    <CheckCircle2
+                      className="w-3 h-3 shrink-0"
+                      style={{ color: "var(--accent-mastery)" }}
+                    />
+                  )}
                   {pill.label}
                 </button>
               );
@@ -920,6 +969,16 @@ export function CardDeckReader({
         </div>
       )}
 
+      {stampBanner && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-xs px-4">
+          <EmeraldCheckStamp
+            size="lg"
+            label={stampBanner.label}
+            sublabel={stampBanner.sublabel}
+          />
+        </div>
+      )}
+
       <div
         style={{
           transform:
@@ -948,7 +1007,6 @@ export function CardDeckReader({
                   sublabel={`${node.nodeKey} · ${node.microTitle}`}
                 />
               </div>
-
               <p
                 className="text-sm leading-relaxed"
                 style={{ color: "var(--text-muted)" }}
@@ -1199,7 +1257,9 @@ export function CardDeckReader({
                               nodeTitle: node.microTitle,
                               sectionHeading: item.heading,
                               contentText: [
-                                ...(item.heading ? [`### ${item.heading}`] : []),
+                                ...(item.heading
+                                  ? [`### ${item.heading}`]
+                                  : []),
                                 ...item.paragraphs.map((p) => p.text),
                               ].join("\n\n"),
                             })
@@ -1413,6 +1473,11 @@ export function CardDeckReader({
                 {allPathNodes.map((item) => {
                   const isDone =
                     item.status === "completed" || item.status === "skipped";
+                  const isConceptRead =
+                    !isDone &&
+                    item.hasContent &&
+                    item.status === "in_progress" &&
+                    getNodeStage(item) === "questions";
                   const isReadable =
                     item.hasContent &&
                     (item.status === "unlocked" ||
@@ -1442,7 +1507,7 @@ export function CardDeckReader({
                             : "var(--border-subtle)",
                       }}
                     >
-                      {isDone ? (
+                      {isDone || isConceptRead ? (
                         <CheckCircle2
                           className="w-4 h-4 mt-0.5 shrink-0"
                           style={{ color: "var(--accent-mastery)" }}
@@ -1470,7 +1535,11 @@ export function CardDeckReader({
                         </div>
                         <div
                           className="text-[11px]"
-                          style={{ color: "var(--text-muted)" }}
+                          style={{
+                            color: isConceptRead
+                              ? "var(--accent-mastery)"
+                              : "var(--text-muted)",
+                          }}
                         >
                           {isDone
                             ? item.status === "skipped"
@@ -1479,8 +1548,8 @@ export function CardDeckReader({
                             : item.status === "locked"
                               ? `Needs: ${item.prerequisites.join(", ")}`
                               : item.hasContent
-                                ? getNodeStage(item) === "questions"
-                                  ? "Practice Questions Pending"
+                                ? isConceptRead
+                                  ? "Concept Read · Practice Pending"
                                   : "Ready to Read"
                                 : "Unlocked · Needs Text in Plan"}
                         </div>

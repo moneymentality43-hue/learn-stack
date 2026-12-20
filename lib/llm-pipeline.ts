@@ -4,6 +4,7 @@ import type {
   Stage3Question,
 } from "@/lib/db";
 import { STAGE2_GK_PLACEHOLDER } from "@/prompt/stage2-episode";
+import { cleanGeminiUiArtifacts } from "@/lib/clipboard-markdown";
 
 export { buildStage1BlueprintPrompt } from "@/prompt/stage1-blueprint";
 export { buildStage2BatchPrompt } from "@/prompt/stage2-episode";
@@ -519,12 +520,10 @@ export function parseStage2Episodes(
   rawInput: string,
   validNodeKeys: Set<string>
 ): EpisodeBatchParseResult {
-  const trimmed = rawInput
-    .trim()
-    .replace(
-      /^[ \t]*(?:—|–|--+)\s*(GK|BODY|TWIST|CHECK|QUESTION(?:_\d+)?)\s*(?:—|–|--+)[ \t]*$/gim,
-      "---$1---"
-    );
+  const trimmed = cleanGeminiUiArtifacts(rawInput).replace(
+    /^[ \t]*(?:\u2014|\u2013|--+)\s*(GK|BODY|TWIST|CHECK|QUESTION(?:_\d+)?)\s*(?:\u2014|\u2013|--+)[ \t]*$/gim,
+    "---$1---"
+  );
   if (!trimmed) {
     return {
       ok: false,

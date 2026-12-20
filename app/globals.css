@@ -93,6 +93,18 @@ body {
   border-left: 3px solid var(--heading-orange);
 }
 
+/* KaTeX Theme Harmony & Overflow Protection */
+.katex {
+  font-size: 1.05em;
+  color: inherit;
+}
+
+.katex-display {
+  margin: 0 !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 /* Tactile Card Deck, Emerald Stamp & Amber Like Micro-Animations */
 .card-touch-surface {
   touch-action: manipulation;

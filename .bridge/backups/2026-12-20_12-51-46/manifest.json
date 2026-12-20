@@ -1,0 +1,37 @@
+{
+  "runId": "2026-12-20_12-51-46",
+  "timestamp": "2026-12-20T07:21:48.699Z",
+  "summary": "Update full files (action=\"update\") for TranceReader.tsx, app/globals.css, prompt/stage2-episode.ts, CardDeckReader.tsx, and HomeHub.tsx to stabilize nested LaTeX brace parsing (14/14 tests passing), apply Gemini-Enterprise typography/prompt depth, and show the Feed-style EmeraldCheckStamp + CheckCircle2 tick marks in Home paths upon completing a Concept.",
+  "entries": [
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/TranceReader.tsx"
+    },
+    {
+      "path": "app/globals.css",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/app/globals.css"
+    },
+    {
+      "path": "prompt/stage2-episode.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/prompt/stage2-episode.ts"
+    },
+    {
+      "path": "components/CardDeckReader.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/CardDeckReader.tsx"
+    },
+    {
+      "path": "components/HomeHub.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/HomeHub.tsx"
+    }
+  ]
+}

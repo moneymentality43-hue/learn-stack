@@ -1,0 +1,23 @@
+{
+  "repo": {
+    "name": "scroll-novel-learn",
+    "id": "ec7cfdd4"
+  },
+  "summary": "Request HomeHub.tsx, lib/card-deck-engine.ts, and FeedStream.tsx (lines 1-500) to verify the exact Feed tick-mark and right-swipe behavior before applying full-file updates.",
+  "files": [],
+  "commands": [],
+  "requestedFiles": [
+    {
+      "path": "components/HomeHub.tsx"
+    },
+    {
+      "path": "lib/card-deck-engine.ts"
+    },
+    {
+      "path": "components/FeedStream.tsx",
+      "startLine": 1,
+      "endLine": 500
+    }
+  ],
+  "requestFullRepo": false
+}

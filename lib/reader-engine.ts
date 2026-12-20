@@ -1,6 +1,7 @@
 import type { LocalConceptNode, LocalPath } from "@/lib/db";
 import { getNodeStage } from "@/lib/db";
 import { computeDownstreamCounts } from "@/lib/llm-pipeline";
+import { repairBrokenOrderedMarkers } from "@/lib/clipboard-markdown";
 import {
   parseAndValidateVisualSpec,
   type VisualSpec,
@@ -109,17 +110,18 @@ export function findResumeCandidate(
 
 export function sanitizeAntiBionicBold(markdown: string): string {
   return markdown
-    .replace(/\*\*([A-Za-z]+)\*\*([A-Za-z]+)/g, "$1$2")
-    .replace(/([A-Za-z]+)\*\*([A-Za-z]+)\*\*/g, "$1$2");
+    .replace(/\*\*([A-Za-z]+)\*\*([A-Za-z]+)/g, "$1\$2")
+    .replace(/([A-Za-z]+)\*\*([A-Za-z]+)\*\*/g, "$1\$2")
+    .replace(/\\\*([^\s*][^*\n]*?)\\\*/g, "*\$1*");
 }
 
 const BULLET_MARKER_RE = /^(?:[-*•◦▪])\s+/;
-const ORDERED_MARKER_RE = /^\d+[.)]\s+/;
+const ORDERED_MARKER_RE = /^(?:\d+|NaN)[.)]\s+/;
 
 function cleanHeadingText(raw: string): string {
   return raw
     .trim()
-    .replace(/^\*\*([^*]+)\*\*$/, "$1")
+    .replace(/^\*\*([^*]+)\*\*$/, "\$1")
     .trim();
 }
 
@@ -134,7 +136,8 @@ function appendProseChunkBlocks(
   target: VisualStoryBlock[],
   counters: { paragraphIndex: number }
 ): void {
-  const sanitized = sanitizeAntiBionicBold(proseChunk);
+  const repaired = repairBrokenOrderedMarkers(proseChunk);
+  const sanitized = sanitizeAntiBionicBold(repaired);
   if (!sanitized.trim()) return;
 
   const rawLines = sanitized.replace(/\r\n/g, "\n").split("\n");
@@ -162,7 +165,7 @@ function appendProseChunkBlocks(
     const rawLine = rawLines.at(idx) ?? "";
     const trimmed = rawLine.trim();
 
-    if (!trimmed) {
+    if (!trimmed || /^Export to Sheets$/i.test(trimmed)) {
       flushProse();
       idx++;
       continue;
@@ -184,9 +187,9 @@ function appendProseChunkBlocks(
       continue;
     }
 
-    if (trimmed.startsWith("$$")) {
+    if (trimmed.startsWith("\$\$")) {
       flushProse();
-      if (trimmed.length > 4 && trimmed.endsWith("$$")) {
+      if (trimmed.length > 4 && trimmed.endsWith("\$\$")) {
         emitParagraph(trimmed);
         idx++;
         continue;
@@ -197,7 +200,7 @@ function appendProseChunkBlocks(
         const nextTrim = (rawLines.at(idx) ?? "").trim();
         mathLines.push(nextTrim);
         idx++;
-        if (nextTrim.endsWith("$$")) {
+        if (nextTrim.endsWith("\$\$")) {
           break;
         }
       }
@@ -272,11 +275,21 @@ function appendProseChunkBlocks(
       flushProse();
       const rootKind: "bullet" | "ordered" = isTopBullet ? "bullet" : "ordered";
       const listLines: string[] = [];
+      let inIndentedMath = false;
 
       while (idx < rawLines.length) {
         const curRaw = rawLines.at(idx) ?? "";
         const curTrim = curRaw.trim();
         const curIndent = getIndentWidth(curRaw);
+
+        if (inIndentedMath) {
+          listLines.push(`  ${curTrim}`);
+          idx++;
+          if (curTrim.endsWith("\$\$")) {
+            inIndentedMath = false;
+          }
+          continue;
+        }
 
         if (!curTrim) {
           let look = idx + 1;
@@ -302,6 +315,9 @@ function appendProseChunkBlocks(
               (!/^#{1,6}\s+/.test(nextTrim) && !nextTrim.startsWith(":::")));
 
           if (continuesSameRootList || continuesIndentedChild) {
+            if (continuesIndentedChild && !nextIsBullet && !nextIsOrdered) {
+              listLines.push("  ");
+            }
             idx = look;
             continue;
           }
@@ -316,6 +332,12 @@ function appendProseChunkBlocks(
             Math.min(3, Math.max(1, Math.floor(curIndent / 2)))
           );
           listLines.push(`${normalizedIndent}${curTrim}`);
+          if (
+            curTrim.startsWith("\$\$") &&
+            !(curTrim.length > 4 && curTrim.endsWith("\$\$"))
+          ) {
+            inIndentedMath = true;
+          }
           idx++;
           continue;
         }
@@ -348,6 +370,7 @@ export function parseVisualStoryBlocks(
 ): VisualStoryBlock[] {
   if (!bodyMarkdown || !bodyMarkdown.trim()) return [];
 
+  const repairedWhole = repairBrokenOrderedMarkers(bodyMarkdown);
   const result: VisualStoryBlock[] = [];
   const counters = { paragraphIndex: 0 };
   let visualCounter = 0;
@@ -356,8 +379,8 @@ export function parseVisualStoryBlocks(
   let cursor = 0;
   let match: RegExpExecArray | null;
 
-  while ((match = visualRegex.exec(bodyMarkdown)) !== null) {
-    const precedingProse = bodyMarkdown.slice(cursor, match.index);
+  while ((match = visualRegex.exec(repairedWhole)) !== null) {
+    const precedingProse = repairedWhole.slice(cursor, match.index);
     appendProseChunkBlocks(precedingProse, result, counters);
 
     const [, rawVisualJson] = match;
@@ -375,7 +398,7 @@ export function parseVisualStoryBlocks(
     cursor = match.index + match[0].length;
   }
 
-  const trailingProse = bodyMarkdown.slice(cursor);
+  const trailingProse = repairedWhole.slice(cursor);
   appendProseChunkBlocks(trailingProse, result, counters);
 
   return result;

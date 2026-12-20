@@ -1,0 +1,2212 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Install katex for true Gemini-Enterprise math typesetting, recursively parse math/code/italics inside **bold** spans, auto-heal Gemini's "NaN." ordered-list copy bug in both paste and live rendering, render $$...$$ as centered display cards even inside list items, preserve <li value={n}> numbering across blocks, and add regression tests for all 6 gaps.
+</summary>
+
+<file path="components/AppShell.tsx" action="patch">
+<<<<<<< SEARCH [lines 1-6]
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+=======
+"use client";
+
+import "katex/dist/katex.min.css";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+>>>>>>> REPLACE
+</file>
+
+<file path="lib/clipboard-markdown.ts" action="update">
+/**
+ * Converts rich clipboard HTML (from Gemini Enterprise, ChatGPT, Claude, etc.)
+ * into clean Markdown and repairs known LLM/UI copy artifacts (such as Gemini's
+ * "NaN." ordered-list export bug and "Export to Sheets" table chrome).
+ */
+
+interface HtmlElementNode {
+  kind: "element";
+  tag: string;
+  attrs: Record<string, string>;
+  children: HtmlAstNode[];
+}
+
+interface HtmlTextNode {
+  kind: "text";
+  value: string;
+}
+
+type HtmlAstNode = HtmlElementNode | HtmlTextNode;
+
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
+const IGNORED_TAGS = new Set([
+  "head",
+  "script",
+  "style",
+  "noscript",
+  "svg",
+  "button",
+  "mat-icon",
+  "mat-ripple",
+]);
+
+function decodeHtmlEntities(input: string): string {
+  const named: Record<string, string> = {
+    "&nbsp;": " ",
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&apos;": "'",
+    "&mdash;": "—",
+    "&ndash;": "–",
+    "&rarr;": "→",
+    "&larr;": "←",
+    "&harr;": "↔",
+    "&times;": "×",
+    "&middot;": "·",
+    "&le;": "≤",
+    "&ge;": "≥",
+    "&ne;": "≠",
+    "&approx;": "≈",
+    "&hellip;": "...",
+  };
+
+  return input
+    .replace(
+      /&(?:nbsp|amp|lt|gt|quot|#39|apos|mdash|ndash|rarr|larr|harr|times|middot|le|ge|ne|approx|hellip);/gi,
+      (m) => named[m.toLowerCase()] ?? m
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    });
+}
+
+function parseAttributes(rawAttrs: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRegex =
+    /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(rawAttrs)) !== null) {
+    const name = match.at(1)?.toLowerCase();
+    if (!name) continue;
+    const val = match.at(2) ?? match.at(3) ?? match.at(4) ?? "";
+    attrs[name] = decodeHtmlEntities(val);
+  }
+  return attrs;
+}
+
+function parseHtmlToAst(html: string): HtmlElementNode {
+  const root: HtmlElementNode = {
+    kind: "element",
+    tag: "root",
+    attrs: {},
+    children: [],
+  };
+  const stack: HtmlElementNode[] = [root];
+
+  const cleaned = html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!DOCTYPE[^>]*>/gi, "");
+
+  const tokenRegex = /<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>|([^<]+)/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRegex.exec(cleaned)) !== null) {
+    const fullToken = match.at(0) ?? "";
+    const tagNameRaw = match.at(1);
+    const rawAttrs = match.at(2) ?? "";
+    const textChunk = match.at(3);
+
+    const currentParent = stack.at(stack.length - 1) ?? root;
+
+    if (textChunk !== undefined) {
+      currentParent.children.push({
+        kind: "text",
+        value: decodeHtmlEntities(textChunk),
+      });
+      continue;
+    }
+
+    if (!tagNameRaw) continue;
+    const tag = tagNameRaw.toLowerCase();
+
+    if (fullToken.startsWith("</")) {
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack.at(i)?.tag === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+
+    const selfClosing = VOID_TAGS.has(tag) || /\/\s*>$/.test(fullToken);
+    const node: HtmlElementNode = {
+      kind: "element",
+      tag,
+      attrs: parseAttributes(rawAttrs),
+      children: [],
+    };
+    currentParent.children.push(node);
+
+    if (!selfClosing) {
+      stack.push(node);
+    }
+  }
+
+  return root;
+}
+
+function getRawTextContent(node: HtmlAstNode): string {
+  if (node.kind === "text") return node.value;
+  if (IGNORED_TAGS.has(node.tag)) return "";
+  if (node.tag === "br") return "\n";
+  return node.children.map(getRawTextContent).join("");
+}
+
+function findLatexAnnotation(node: HtmlElementNode): {
+  latex: string;
+  display: boolean;
+} | null {
+  const directAttr =
+    node.attrs["data-math"] ??
+    node.attrs["data-latex"] ??
+    node.attrs["data-tex"];
+  const cls = (node.attrs["class"] ?? "").toLowerCase();
+  const isDisplayHint =
+    cls.includes("katex-display") ||
+    cls.includes("math-display") ||
+    cls.includes("display-math") ||
+    node.attrs["display"] === "block";
+
+  if (directAttr && directAttr.trim()) {
+    return { latex: directAttr.trim(), display: isDisplayHint };
+  }
+
+  if (
+    node.tag === "annotation" &&
+    (node.attrs["encoding"] ?? "").includes("tex")
+  ) {
+    const tex = getRawTextContent(node).trim();
+    if (tex) return { latex: tex, display: isDisplayHint };
+  }
+
+  if (
+    cls.includes("katex") ||
+    cls.includes("math") ||
+    node.tag === "math" ||
+    node.tag === "mjx-container"
+  ) {
+    const stack: HtmlAstNode[] = [...node.children];
+    while (stack.length > 0) {
+      const curr = stack.shift()!;
+      if (curr.kind === "element") {
+        const subAttr =
+          curr.attrs["data-math"] ??
+          curr.attrs["data-latex"] ??
+          curr.attrs["data-tex"];
+        if (subAttr && subAttr.trim()) {
+          return { latex: subAttr.trim(), display: isDisplayHint };
+        }
+        if (
+          curr.tag === "annotation" &&
+          (curr.attrs["encoding"] ?? "").includes("tex")
+        ) {
+          const tex = getRawTextContent(curr).trim();
+          if (tex) {
+            return { latex: tex, display: isDisplayHint };
+          }
+        }
+        stack.push(...curr.children);
+      }
+    }
+  }
+
+  return null;
+}
+
+function hasBoldInlineStyle(attrs: Record<string, string>): boolean {
+  const style = attrs["style"] ?? "";
+  return /font-weight\s*:\s*(?:bold|bolder|[6-9]00)\b/i.test(style);
+}
+
+function hasItalicInlineStyle(attrs: Record<string, string>): boolean {
+  const style = attrs["style"] ?? "";
+  return /font-style\s*:\s*italic\b/i.test(style);
+}
+
+function wrapInlineMarker(content: string, marker: string): string {
+  if (!content.trim()) return content;
+  const leadMatch = content.match(/^\s*/);
+  const trailMatch = content.match(/\s*$/);
+  const lead = leadMatch?.at(0) ?? "";
+  const trail = trailMatch?.at(0) ?? "";
+  const core = content.slice(lead.length, content.length - trail.length);
+  if (!core) return content;
+  if (core.startsWith(marker) && core.endsWith(marker)) {
+    return content;
+  }
+  return `${lead}${marker}${core}${marker}${trail}`;
+}
+
+interface SerializeContext {
+  listDepth: number;
+  inPre: boolean;
+  inHeading: boolean;
+  inTable: boolean;
+}
+
+function serializeTable(tableEl: HtmlElementNode, ctx: SerializeContext): string {
+  const rows: string[][] = [];
+
+  function collectRows(el: HtmlElementNode) {
+    if (el.tag === "tr") {
+      const cells: string[] = [];
+      for (const child of el.children) {
+        if (
+          child.kind === "element" &&
+          (child.tag === "th" || child.tag === "td")
+        ) {
+          const cellText = serializeChildren(child.children, {
+            ...ctx,
+            inTable: true,
+          })
+            .replace(/\s*\n+\s*/g, " ")
+            .replace(/\|/g, "/")
+            .replace(/\s{2,}/g, " ")
+            .trim();
+          cells.push(cellText);
+        }
+      }
+      if (cells.length > 0 && cells.some((c) => c.length > 0)) {
+        rows.push(cells);
+      }
+      return;
+    }
+    for (const child of el.children) {
+      if (child.kind === "element") {
+        collectRows(child);
+      }
+    }
+  }
+
+  collectRows(tableEl);
+  if (rows.length === 0) return "";
+
+  const colCount = Math.max(...rows.map((r) => r.length));
+  if (colCount === 0) return "";
+
+  const padRow = (row: string[]) => {
+    const padded = [...row];
+    while (padded.length < colCount) padded.push("");
+    return `| ${padded.join(" | ")} |`;
+  };
+
+  const header = padRow(rows.at(0) ?? []);
+  const sep = `| ${Array.from({ length: colCount }, () => "---").join(" | ")} |`;
+  const body = rows.slice(1).map(padRow);
+
+  return `\n\n${[header, sep, ...body].join("\n")}\n\n`;
+}
+
+function serializeListItem(
+  li: HtmlElementNode,
+  prefix: string,
+  ctx: SerializeContext
+): string {
+  const indent = "  ".repeat(ctx.listDepth);
+  const paragraphSegments: string[] = [];
+  let inlineBuffer = "";
+  const nestedBlocks: string[] = [];
+
+  const flushInlineBuffer = () => {
+    const cleaned = inlineBuffer.replace(/[ \t]+\n/g, "\n").trim();
+    if (cleaned) {
+      paragraphSegments.push(cleaned);
+    }
+    inlineBuffer = "";
+  };
+
+  for (const child of li.children) {
+    if (
+      child.kind === "element" &&
+      (child.tag === "ul" || child.tag === "ol")
+    ) {
+      flushInlineBuffer();
+      const nested = serializeNode(child, {
+        ...ctx,
+        listDepth: ctx.listDepth + 1,
+      }).trimEnd();
+      if (nested.trim()) {
+        nestedBlocks.push(nested.replace(/^\n+/, ""));
+      }
+    } else if (child.kind === "element" && child.tag === "p") {
+      flushInlineBuffer();
+      const pText = serializeChildren(child.children, ctx).trim();
+      if (pText) {
+        paragraphSegments.push(pText);
+      }
+    } else {
+      const part = serializeNode(child, ctx);
+      if (part) {
+        inlineBuffer += part;
+      }
+    }
+  }
+  flushInlineBuffer();
+
+  if (paragraphSegments.length === 0 && nestedBlocks.length === 0) return "";
+
+  const contIndent = `${indent}${" ".repeat(prefix.length)}`;
+  const allItemLines: string[] = [];
+
+  paragraphSegments.forEach((seg, segIdx) => {
+    const segLines = seg
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    segLines.forEach((line, lineIdx) => {
+      if (segIdx === 0 && lineIdx === 0) {
+        allItemLines.push(`${indent}${prefix}${line}`);
+      } else {
+        allItemLines.push(`${contIndent}${line}`);
+      }
+    });
+  });
+
+  if (allItemLines.length === 0) {
+    allItemLines.push(`${indent}${prefix}`);
+  }
+
+  const combined = [...allItemLines, ...nestedBlocks].join("\n");
+  return `${combined}\n`;
+}
+
+function serializeChildren(
+  children: HtmlAstNode[],
+  ctx: SerializeContext
+): string {
+  return children.map((c) => serializeNode(c, ctx)).join("");
+}
+
+function serializeNode(node: HtmlAstNode, ctx: SerializeContext): string {
+  if (node.kind === "text") {
+    if (ctx.inPre) return node.value;
+    return node.value.replace(/[ \t\r\n]+/g, " ");
+  }
+
+  const { tag, attrs, children } = node;
+  if (IGNORED_TAGS.has(tag)) return "";
+
+  const cls = (attrs["class"] ?? "").toLowerCase();
+  if (
+    cls.includes("katex-html") ||
+    cls.includes("copy-button") ||
+    cls.includes("code-header") ||
+    cls.includes("table-footer") ||
+    cls.includes("export-sheets") ||
+    cls.includes("action-bar") ||
+    attrs["aria-hidden"] === "true"
+  ) {
+    const texCheck = findLatexAnnotation(node);
+    if (!texCheck) return "";
+  }
+
+  const latexHit = findLatexAnnotation(node);
+  if (latexHit) {
+    if (latexHit.display && !ctx.inTable) {
+      return `\n\n$$\n${latexHit.latex}\n$$\n\n`;
+    }
+    return `$${latexHit.latex}$`;
+  }
+
+  if (tag === "br") {
+    return ctx.inTable ? " " : "\n";
+  }
+
+  if (tag === "hr") {
+    return "\n\n---\n\n";
+  }
+
+  if (/^h[1-6]$/.test(tag)) {
+    const level = Math.min(4, Math.max(2, Number.parseInt(tag.slice(1), 10)));
+    const hashes = "#".repeat(level === 2 ? 3 : level);
+    const inner = serializeChildren(children, { ...ctx, inHeading: true })
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!inner) return "";
+    return `\n\n${hashes} ${inner}\n\n`;
+  }
+
+  if (tag === "strong" || tag === "b" || hasBoldInlineStyle(attrs)) {
+    const inner = serializeChildren(children, ctx);
+    if (ctx.inHeading) return inner;
+    return wrapInlineMarker(inner, "**");
+  }
+
+  if (tag === "em" || tag === "i" || hasItalicInlineStyle(attrs)) {
+    const inner = serializeChildren(children, ctx);
+    return wrapInlineMarker(inner, "*");
+  }
+
+  if (tag === "pre") {
+    const codeChild = children.find(
+      (c): c is HtmlElementNode => c.kind === "element" && c.tag === "code"
+    );
+    const target = codeChild ?? node;
+    const langMatch = (target.attrs["class"] ?? "").match(
+      /language-([a-zA-Z0-9_-]+)/
+    );
+    const lang = langMatch?.at(1) ?? "";
+    const rawCode = getRawTextContent(target).replace(/\r\n/g, "\n").trim();
+    if (!rawCode) return "";
+
+    if (
+      /^===NODE:/i.test(rawCode) ||
+      /^:::visual\b/i.test(rawCode) ||
+      /^---(?:GK|BODY|TWIST|QUESTION)/i.test(rawCode)
+    ) {
+      return `\n\n${rawCode}\n\n`;
+    }
+
+    return `\n\n\`\`\`${lang}\n${rawCode}\n\`\`\`\n\n`;
+  }
+
+  if (tag === "code") {
+    if (ctx.inPre) return getRawTextContent(node);
+    const raw = getRawTextContent(node).replace(/\s+/g, " ").trim();
+    if (!raw) return "";
+    return `\`${raw}\``;
+  }
+
+  if (tag === "ul") {
+    const items = children
+      .filter((c): c is HtmlElementNode => c.kind === "element" && c.tag === "li")
+      .map((li) => serializeListItem(li, "- ", ctx))
+      .filter(Boolean)
+      .join("");
+    if (!items) return "";
+    return ctx.listDepth === 0 ? `\n\n${items}\n` : `\n${items}`;
+  }
+
+  if (tag === "ol") {
+    const rawStart = (attrs["start"] ?? "").trim();
+    const parsedStart = rawStart ? Number.parseInt(rawStart, 10) : 1;
+    const startNum =
+      Number.isFinite(parsedStart) && parsedStart > 0 ? parsedStart : 1;
+    const liNodes = children.filter(
+      (c): c is HtmlElementNode => c.kind === "element" && c.tag === "li"
+    );
+    const items = liNodes
+      .map((li, idx) => serializeListItem(li, `${startNum + idx}. `, ctx))
+      .filter(Boolean)
+      .join("");
+    if (!items) return "";
+    return ctx.listDepth === 0 ? `\n\n${items}\n` : `\n${items}`;
+  }
+
+  if (tag === "table") {
+    return serializeTable(node, ctx);
+  }
+
+  if (tag === "blockquote") {
+    const inner = serializeChildren(children, ctx).trim();
+    if (!inner) return "";
+    const quoted = inner
+      .split(/\r?\n/)
+      .map((l) => `> ${l.trim()}`)
+      .join("\n");
+    return `\n\n${quoted}\n\n`;
+  }
+
+  if (tag === "p" || tag === "div" || tag === "section" || tag === "article") {
+    const inner = serializeChildren(children, ctx);
+    if (!inner.trim()) return "";
+    if (tag === "p") {
+      return ctx.inTable ? `${inner.trim()} ` : `\n\n${inner.trim()}\n\n`;
+    }
+    const hasBlockKids = children.some(
+      (c) =>
+        c.kind === "element" &&
+        /^(?:p|div|ul|ol|table|pre|blockquote|h[1-6]|hr|section|article)$/.test(
+          c.tag
+        )
+    );
+    if (ctx.inTable) {
+      return `${inner.trim()} `;
+    }
+    return hasBlockKids ? inner : `\n${inner.trim()}\n`;
+  }
+
+  return serializeChildren(children, ctx);
+}
+
+/**
+ * Repairs Gemini Enterprise's native "Copy" button bug where `<ol>` items
+ * without a `start` attribute export as `NaN. Step...`, restoring sequential
+ * `1.`, `2.`, `3.` numbering per section.
+ */
+export function repairBrokenOrderedMarkers(markdown: string): string {
+  if (!markdown || !/NaN[.)]\s/.test(markdown)) return markdown;
+
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let counter = 0;
+  let inMathBlock = false;
+  let inCodeFence = false;
+
+  const repaired = lines.map((line) => {
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith("```")) {
+      inCodeFence = !inCodeFence;
+      return line;
+    }
+    if (inCodeFence) return line;
+
+    if (trimmed.startsWith("\$\$")) {
+      if (!(trimmed.length > 4 && trimmed.endsWith("\$\$"))) {
+        inMathBlock = !inMathBlock;
+      }
+      return line;
+    }
+    if (inMathBlock) return line;
+
+    const nanMatch = line.match(/^([ \t]*)NaN([.)]\s+)(.*)$/);
+    if (nanMatch) {
+      counter += 1;
+      const indent = nanMatch.at(1) ?? "";
+      const punct = nanMatch.at(2) ?? ". ";
+      const rest = nanMatch.at(3) ?? "";
+      return `${indent}${counter}${punct}${rest}`;
+    }
+
+    if (
+      /^#{1,6}\s+/.test(trimmed) ||
+      /^===(?:NODE|END_NODE)/i.test(trimmed) ||
+      /^---(?:GK|BODY|TWIST|QUESTION|CHECK)/i.test(trimmed) ||
+      trimmed.startsWith(":::visual")
+    ) {
+      counter = 0;
+    }
+
+    return line;
+  });
+
+  return repaired.join("\n");
+}
+
+export function cleanGeminiUiArtifacts(markdown: string): string {
+  return repairBrokenOrderedMarkers(markdown)
+    .replace(/^[ \t]*Export to Sheets[ \t]*$/gim, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function htmlToMarkdown(html: string): string {
+  if (!html || !html.trim()) return "";
+
+  const ast = parseHtmlToAst(html);
+  const rawMd = serializeChildren(ast.children, {
+    listDepth: 0,
+    inPre: false,
+    inHeading: false,
+    inTable: false,
+  });
+
+  const normalized = rawMd
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/:::visual\s+\{/gi, ":::visual\n{")
+    .replace(/\}\s+:::/g, "}\n:::")
+    .trim();
+
+  return cleanGeminiUiArtifacts(normalized);
+}
+
+export function resolvePastedStage2Input(params: {
+  html: string;
+  plainText: string;
+}): { text: string; usedRichHtml: boolean } {
+  const { html, plainText } = params;
+  const trimmedHtml = html?.trim() ?? "";
+  const cleanedPlain = cleanGeminiUiArtifacts(plainText ?? "");
+
+  if (!trimmedHtml) {
+    return {
+      text: cleanedPlain,
+      usedRichHtml: cleanedPlain !== (plainText ?? "").trim(),
+    };
+  }
+
+  const plainHasBold = /\*\*[^*\n]+\*\*/.test(cleanedPlain);
+  const plainHasHeadings = /^#{1,6}\s+\S/m.test(cleanedPlain);
+  const plainHasLists = /^\s*(?:[-*]\s+|\d+\.\s+)/m.test(cleanedPlain);
+  const plainHasTable = /^\|.+\|\s*\n\|[-:\s|]+\|/m.test(cleanedPlain);
+  if (
+    plainHasBold &&
+    (plainHasHeadings || plainHasLists || plainHasTable)
+  ) {
+    return {
+      text: cleanedPlain,
+      usedRichHtml: cleanedPlain !== (plainText ?? "").trim(),
+    };
+  }
+
+  const htmlHasRichTags =
+    /<(?:strong|b|em|i|h[1-6]|ul|ol|li|table|pre|code|blockquote|math|annotation)\b/i.test(
+      trimmedHtml
+    ) || /font-weight\s*:\s*(?:bold|bolder|[6-9]00)/i.test(trimmedHtml);
+
+  if (!htmlHasRichTags) {
+    return { text: cleanedPlain, usedRichHtml: false };
+  }
+
+  const converted = htmlToMarkdown(trimmedHtml);
+  if (!converted) {
+    return { text: cleanedPlain, usedRichHtml: false };
+  }
+
+  return { text: converted, usedRichHtml: true };
+}
+</file>
+
+<file path="lib/llm-pipeline.ts" action="patch">
+<<<<<<< SEARCH
+import { STAGE2_GK_PLACEHOLDER } from "@/prompt/stage2-episode";
+
+export { buildStage1BlueprintPrompt } from "@/prompt/stage1-blueprint";
+=======
+import { STAGE2_GK_PLACEHOLDER } from "@/prompt/stage2-episode";
+import { cleanGeminiUiArtifacts } from "@/lib/clipboard-markdown";
+
+export { buildStage1BlueprintPrompt } from "@/prompt/stage1-blueprint";
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH
+  const trimmed = rawInput
+    .trim()
+    .replace(
+      /^[ \t]*(?:—|–|--+)\s*(GK|BODY|TWIST|CHECK|QUESTION(?:_\d+)?)\s*(?:—|–|--+)[ \t]*$/gim,
+      "---\$1---"
+    );
+=======
+  const trimmed = cleanGeminiUiArtifacts(rawInput)
+    .replace(
+      /^[ \t]*(?:—|–|--+)\s*(GK|BODY|TWIST|CHECK|QUESTION(?:_\d+)?)\s*(?:—|–|--+)[ \t]*$/gim,
+      "---\$1---"
+    );
+>>>>>>> REPLACE
+</file>
+
+<file path="lib/reader-engine.ts" action="update">
+import type { LocalConceptNode, LocalPath } from "@/lib/db";
+import { getNodeStage } from "@/lib/db";
+import { computeDownstreamCounts } from "@/lib/llm-pipeline";
+import { repairBrokenOrderedMarkers } from "@/lib/clipboard-markdown";
+import {
+  parseAndValidateVisualSpec,
+  type VisualSpec,
+} from "@/lib/visual-schema";
+
+export type StoryBlock =
+  | { type: "heading"; text: string }
+  | { type: "paragraph"; text: string; paragraphIndex: number };
+
+export type VisualStoryBlock =
+  | StoryBlock
+  | { type: "visual"; spec: VisualSpec; visualIndex: number };
+
+export interface NextLessonSelection {
+  primary: LocalConceptNode | null;
+  unlockedReadySiblings: LocalConceptNode[];
+  unlockedNeedsContentCount: number;
+}
+
+export function pickNextLessonForPath(
+  nodes: LocalConceptNode[],
+  preferredNodeId?: string | null
+): NextLessonSelection {
+  const downstream = computeDownstreamCounts(nodes);
+  const unlockedAll = nodes.filter(
+    (n) => n.status === "unlocked" || n.status === "in_progress"
+  );
+  const unlockedNeedsContentCount = unlockedAll.filter(
+    (n) => !n.hasContent
+  ).length;
+
+  const unlockedReadySiblings = unlockedAll
+    .filter((n) => n.hasContent)
+    .sort((a, b) => {
+      const aPendingQ = getNodeStage(a) === "questions" ? 1 : 0;
+      const bPendingQ = getNodeStage(b) === "questions" ? 1 : 0;
+      if (aPendingQ !== bPendingQ) return bPendingQ - aPendingQ;
+
+      const aInProg = a.status === "in_progress" ? 1 : 0;
+      const bInProg = b.status === "in_progress" ? 1 : 0;
+      if (aInProg !== bInProg) return bInProg - aInProg;
+
+      if (aInProg && bInProg && a.updatedAt !== b.updatedAt) {
+        return b.updatedAt.localeCompare(a.updatedAt);
+      }
+
+      const downDiff =
+        (downstream.get(b.nodeKey) ?? 0) - (downstream.get(a.nodeKey) ?? 0);
+      if (downDiff !== 0) return downDiff;
+
+      return a.nodeKey.localeCompare(b.nodeKey);
+    });
+
+  const explicit = preferredNodeId
+    ? unlockedReadySiblings.find((n) => n.id === preferredNodeId)
+    : undefined;
+
+  return {
+    primary: explicit ?? unlockedReadySiblings.at(0) ?? null,
+    unlockedReadySiblings,
+    unlockedNeedsContentCount,
+  };
+}
+
+export function findResumeCandidate(
+  paths: LocalPath[],
+  nodes: LocalConceptNode[]
+): { path: LocalPath; node: LocalConceptNode; stageLabel: string } | null {
+  const activePathMap = new Map(
+    paths.filter((p) => !p.isPaused).map((p) => [p.id, p])
+  );
+
+  const candidates = nodes
+    .filter((n) => {
+      if (!activePathMap.has(n.pathId) || !n.hasContent) return false;
+      const stage = getNodeStage(n);
+      return (
+        n.status === "in_progress" ||
+        stage === "questions" ||
+        stage === "content" ||
+        (n.status === "unlocked" && n.lastParagraphIndex > 0)
+      );
+    })
+    .sort((a, b) => {
+      const aQ = getNodeStage(a) === "questions" ? 1 : 0;
+      const bQ = getNodeStage(b) === "questions" ? 1 : 0;
+      if (aQ !== bQ) return bQ - aQ;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+
+  const topNode = candidates.at(0);
+  if (!topNode) return null;
+  const parentPath = activePathMap.get(topNode.pathId);
+  if (!parentPath) return null;
+
+  const stage = getNodeStage(topNode);
+  const stageLabel =
+    stage === "questions"
+      ? `Pending Practice · Q${(topNode.currentQuestionIndex ?? 0) + 1}`
+      : stage === "content"
+        ? `Concept · Paragraph ${topNode.lastParagraphIndex + 1}`
+        : "Curiosity Question";
+
+  return { path: parentPath, node: topNode, stageLabel };
+}
+
+export function sanitizeAntiBionicBold(markdown: string): string {
+  return markdown
+    .replace(/\*\*([A-Za-z]+)\*\*([A-Za-z]+)/g, "$1\$2")
+    .replace(/([A-Za-z]+)\*\*([A-Za-z]+)\*\*/g, "$1\$2")
+    .replace(/\\\*([^\s*][^*\n]*?)\\\*/g, "*\$1*");
+}
+
+const BULLET_MARKER_RE = /^(?:[-*•◦▪])\s+/;
+const ORDERED_MARKER_RE = /^(?:\d+|NaN)[.)]\s+/;
+
+function cleanHeadingText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^\*\*([^*]+)\*\*$/, "\$1")
+    .trim();
+}
+
+function getIndentWidth(rawLine: string): number {
+  const match = rawLine.match(/^[ \t]*/);
+  const ws = match?.at(0) ?? "";
+  return ws.replace(/\t/g, "  ").length;
+}
+
+function appendProseChunkBlocks(
+  proseChunk: string,
+  target: VisualStoryBlock[],
+  counters: { paragraphIndex: number }
+): void {
+  const repaired = repairBrokenOrderedMarkers(proseChunk);
+  const sanitized = sanitizeAntiBionicBold(repaired);
+  if (!sanitized.trim()) return;
+
+  const rawLines = sanitized.replace(/\r\n/g, "\n").split("\n");
+  const emitParagraph = (text: string) => {
+    const cleaned = text.trimEnd();
+    if (!cleaned.trim()) return;
+    target.push({
+      type: "paragraph",
+      text: cleaned,
+      paragraphIndex: counters.paragraphIndex++,
+    });
+  };
+
+  let idx = 0;
+  let proseBuffer: string[] = [];
+
+  const flushProse = () => {
+    if (proseBuffer.length > 0) {
+      emitParagraph(proseBuffer.join(" "));
+      proseBuffer = [];
+    }
+  };
+
+  while (idx < rawLines.length) {
+    const rawLine = rawLines.at(idx) ?? "";
+    const trimmed = rawLine.trim();
+
+    if (!trimmed || /^Export to Sheets$/i.test(trimmed)) {
+      flushProse();
+      idx++;
+      continue;
+    }
+
+    if (trimmed.startsWith("```")) {
+      flushProse();
+      const codeLines: string[] = [trimmed];
+      idx++;
+      while (idx < rawLines.length) {
+        const nextRaw = rawLines.at(idx) ?? "";
+        codeLines.push(nextRaw);
+        idx++;
+        if (nextRaw.trim().startsWith("```")) {
+          break;
+        }
+      }
+      emitParagraph(codeLines.join("\n"));
+      continue;
+    }
+
+    if (trimmed.startsWith("\$\$")) {
+      flushProse();
+      if (trimmed.length > 4 && trimmed.endsWith("\$\$")) {
+        emitParagraph(trimmed);
+        idx++;
+        continue;
+      }
+      const mathLines: string[] = [trimmed];
+      idx++;
+      while (idx < rawLines.length) {
+        const nextTrim = (rawLines.at(idx) ?? "").trim();
+        mathLines.push(nextTrim);
+        idx++;
+        if (nextTrim.endsWith("\$\$")) {
+          break;
+        }
+      }
+      emitParagraph(mathLines.join("\n"));
+      continue;
+    }
+
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushProse();
+      emitParagraph("---");
+      idx++;
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      flushProse();
+      const headingText = cleanHeadingText(headingMatch.at(1) ?? "");
+      if (headingText) {
+        target.push({ type: "heading", text: headingText });
+      }
+      idx++;
+      continue;
+    }
+
+    const standaloneBoldMatch = trimmed.match(/^\*\*([^*\n]{2,90})\*\*$/);
+    if (standaloneBoldMatch) {
+      const candidate = (standaloneBoldMatch.at(1) ?? "").trim();
+      if (candidate && !/[.!?:]$/.test(candidate)) {
+        flushProse();
+        target.push({ type: "heading", text: candidate });
+        idx++;
+        continue;
+      }
+    }
+
+    if (/^\|.*\|$/.test(trimmed)) {
+      flushProse();
+      const tableLines: string[] = [];
+      while (idx < rawLines.length) {
+        const tLine = (rawLines.at(idx) ?? "").trim();
+        if (/^\|.*\|$/.test(tLine)) {
+          tableLines.push(tLine);
+          idx++;
+        } else {
+          break;
+        }
+      }
+      emitParagraph(tableLines.join("\n"));
+      continue;
+    }
+
+    if (/^>\s?/.test(trimmed)) {
+      flushProse();
+      const quoteLines: string[] = [];
+      while (idx < rawLines.length) {
+        const qLine = (rawLines.at(idx) ?? "").trim();
+        if (/^>\s?/.test(qLine)) {
+          quoteLines.push(qLine);
+          idx++;
+        } else {
+          break;
+        }
+      }
+      emitParagraph(quoteLines.join("\n"));
+      continue;
+    }
+
+    const isTopBullet = BULLET_MARKER_RE.test(trimmed);
+    const isTopOrdered = ORDERED_MARKER_RE.test(trimmed);
+    if (isTopBullet || isTopOrdered) {
+      flushProse();
+      const rootKind: "bullet" | "ordered" = isTopBullet ? "bullet" : "ordered";
+      const listLines: string[] = [];
+      let inIndentedMath = false;
+
+      while (idx < rawLines.length) {
+        const curRaw = rawLines.at(idx) ?? "";
+        const curTrim = curRaw.trim();
+        const curIndent = getIndentWidth(curRaw);
+
+        if (inIndentedMath) {
+          listLines.push(`  ${curTrim}`);
+          idx++;
+          if (curTrim.endsWith("\$\$")) {
+            inIndentedMath = false;
+          }
+          continue;
+        }
+
+        if (!curTrim) {
+          let look = idx + 1;
+          while (
+            look < rawLines.length &&
+            !(rawLines.at(look) ?? "").trim()
+          ) {
+            look++;
+          }
+          const nextRaw = rawLines.at(look) ?? "";
+          const nextTrim = nextRaw.trim();
+          const nextIndent = getIndentWidth(nextRaw);
+          const nextIsBullet = BULLET_MARKER_RE.test(nextTrim);
+          const nextIsOrdered = ORDERED_MARKER_RE.test(nextTrim);
+
+          const continuesSameRootList =
+            (rootKind === "bullet" && nextIsBullet && nextIndent < 2) ||
+            (rootKind === "ordered" && nextIsOrdered && nextIndent < 2);
+          const continuesIndentedChild =
+            nextIndent >= 2 &&
+            (nextIsBullet ||
+              nextIsOrdered ||
+              (!/^#{1,6}\s+/.test(nextTrim) && !nextTrim.startsWith(":::")));
+
+          if (continuesSameRootList || continuesIndentedChild) {
+            if (continuesIndentedChild && !nextIsBullet && !nextIsOrdered) {
+              listLines.push("  ");
+            }
+            idx = look;
+            continue;
+          }
+          break;
+        }
+
+        const curIsBullet = BULLET_MARKER_RE.test(curTrim);
+        const curIsOrdered = ORDERED_MARKER_RE.test(curTrim);
+
+        if (curIndent >= 2) {
+          const normalizedIndent = "  ".repeat(
+            Math.min(3, Math.max(1, Math.floor(curIndent / 2)))
+          );
+          listLines.push(`${normalizedIndent}${curTrim}`);
+          if (
+            curTrim.startsWith("\$\$") &&
+            !(curTrim.length > 4 && curTrim.endsWith("\$\$"))
+          ) {
+            inIndentedMath = true;
+          }
+          idx++;
+          continue;
+        }
+
+        if (
+          (rootKind === "bullet" && curIsBullet) ||
+          (rootKind === "ordered" && curIsOrdered)
+        ) {
+          listLines.push(curTrim);
+          idx++;
+          continue;
+        }
+
+        break;
+      }
+
+      emitParagraph(listLines.join("\n"));
+      continue;
+    }
+
+    proseBuffer.push(trimmed);
+    idx++;
+  }
+
+  flushProse();
+}
+
+export function parseVisualStoryBlocks(
+  bodyMarkdown: string
+): VisualStoryBlock[] {
+  if (!bodyMarkdown || !bodyMarkdown.trim()) return [];
+
+  const repairedWhole = repairBrokenOrderedMarkers(bodyMarkdown);
+  const result: VisualStoryBlock[] = [];
+  const counters = { paragraphIndex: 0 };
+  let visualCounter = 0;
+
+  const visualRegex = /:::visual\b[^\n]*\n([\s\S]*?):::/gi;
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = visualRegex.exec(repairedWhole)) !== null) {
+    const precedingProse = repairedWhole.slice(cursor, match.index);
+    appendProseChunkBlocks(precedingProse, result, counters);
+
+    const [, rawVisualJson] = match;
+    if (rawVisualJson) {
+      const spec = parseAndValidateVisualSpec(rawVisualJson);
+      if (spec) {
+        result.push({
+          type: "visual",
+          spec,
+          visualIndex: visualCounter++,
+        });
+      }
+    }
+
+    cursor = match.index + match[0].length;
+  }
+
+  const trailingProse = repairedWhole.slice(cursor);
+  appendProseChunkBlocks(trailingProse, result, counters);
+
+  return result;
+}
+
+export function parseStoryBlocks(bodyMarkdown: string): StoryBlock[] {
+  return parseVisualStoryBlocks(bodyMarkdown).filter(
+    (b): b is StoryBlock => b.type !== "visual"
+  );
+}
+
+export function evaluateImplicitScrollCompletion(params: {
+  enableClosingQA: boolean;
+  scrollProgressRatio: number;
+  dwellSeconds: number;
+  alreadyCompleted: boolean;
+  minDwellSeconds?: number;
+  minScrollRatio?: number;
+}): {
+  shouldAutoComplete: boolean;
+  showManualFastSkimPrompt: boolean;
+} {
+  const {
+    enableClosingQA,
+    scrollProgressRatio,
+    dwellSeconds,
+    alreadyCompleted,
+    minDwellSeconds = 45,
+    minScrollRatio = 0.9,
+  } = params;
+
+  if (alreadyCompleted || enableClosingQA) {
+    return { shouldAutoComplete: false, showManualFastSkimPrompt: false };
+  }
+
+  if (scrollProgressRatio >= minScrollRatio) {
+    if (dwellSeconds >= minDwellSeconds) {
+      return { shouldAutoComplete: true, showManualFastSkimPrompt: false };
+    }
+    return { shouldAutoComplete: false, showManualFastSkimPrompt: true };
+  }
+
+  return { shouldAutoComplete: false, showManualFastSkimPrompt: false };
+}
+
+export function computeThreeSegmentProgress(
+  scrollRatio: number
+): [number, number, number] {
+  const clamped = Math.max(0, Math.min(1, scrollRatio));
+  const seg1 = Math.min(100, Math.round((clamped / (1 / 3)) * 100));
+  const seg2 =
+    clamped <= 1 / 3
+      ? 0
+      : Math.min(100, Math.round(((clamped - 1 / 3) / (1 / 3)) * 100));
+  const seg3 =
+    clamped <= 2 / 3
+      ? 0
+      : Math.min(100, Math.round(((clamped - 2 / 3) / (1 / 3)) * 100));
+  return [seg1, seg2, seg3];
+}
+</file>
+
+<file path="components/TranceReader.tsx" action="update">
+import React from "react";
+import katex from "katex";
+import { parseStoryBlocks } from "@/lib/reader-engine";
+
+export interface InlineToken {
+  kind: "text" | "bold" | "italic" | "code" | "math" | "display_math";
+  value: string;
+}
+
+const LATEX_SYMBOL_ENTRIES: Array<[string, string]> = [
+  ["\\Leftrightarrow", "⇔"],
+  ["\\leftrightarrow", "↔"],
+  ["\\Rightarrow", "⇒"],
+  ["\\rightarrow", "→"],
+  ["\\leftarrow", "←"],
+  ["\\subseteq", "⊆"],
+  ["\\subset", "⊂"],
+  ["\\varepsilon", "ε"],
+  ["\\epsilon", "ε"],
+  ["\\approx", "≈"],
+  ["\\notin", "∉"],
+  ["\\alpha", "α"],
+  ["\\beta", "β"],
+  ["\\gamma", "γ"],
+  ["\\Gamma", "Γ"],
+  ["\\delta", "δ"],
+  ["\\Delta", "Δ"],
+  ["\\theta", "θ"],
+  ["\\Theta", "Θ"],
+  ["\\lambda", "λ"],
+  ["\\Lambda", "Λ"],
+  ["\\sigma", "σ"],
+  ["\\Sigma", "Σ"],
+  ["\\omega", "ω"],
+  ["\\Omega", "Ω"],
+  ["\\nabla", "∇"],
+  ["\\partial", "∂"],
+  ["\\infty", "∞"],
+  ["\\times", "×"],
+  ["\\cdot", "·"],
+  ["\\ldots", "..."],
+  ["\\cdots", "⋯"],
+  ["\\dots", "..."],
+  ["\\lceil", "⌈"],
+  ["\\rceil", "⌉"],
+  ["\\lfloor", "⌊"],
+  ["\\rfloor", "⌋"],
+  ["\\quad", "  "],
+  ["\\qquad", "    "],
+  ["\\softmax", "softmax"],
+  ["\\leq", "≤"],
+  ["\\geq", "≥"],
+  ["\\neq", "≠"],
+  ["\\eta", "η"],
+  ["\\mu", "μ"],
+  ["\\pi", "π"],
+  ["\\Pi", "Π"],
+  ["\\rho", "ρ"],
+  ["\\tau", "τ"],
+  ["\\phi", "φ"],
+  ["\\Phi", "Φ"],
+  ["\\sum", "∑"],
+  ["\\prod", "∏"],
+  ["\\int", "∫"],
+  ["\\log", "log"],
+  ["\\exp", "exp"],
+  ["\\max", "max"],
+  ["\\min", "min"],
+  ["\\sin", "sin"],
+  ["\\cos", "cos"],
+  ["\\le", "≤"],
+  ["\\ge", "≥"],
+  ["\\ne", "≠"],
+  ["\\ll", "≪"],
+  ["\\gg", "≫"],
+  ["\\pm", "±"],
+  ["\\mp", "∓"],
+  ["\\to", "→"],
+  ["\\in", "∈"],
+  ["\\ln", "ln"],
+];
+
+function replaceBraceCommand(
+  input: string,
+  cmdPattern: RegExp,
+  argCount: 1 | 2,
+  replacer: (...args: string[]) => string
+): string {
+  let out = input;
+  for (let pass = 0; pass < 5; pass++) {
+    let changed = false;
+    out = out.replace(cmdPattern, (...m) => {
+      changed = true;
+      return argCount === 2
+        ? replacer(String(m.at(1) ?? ""), String(m.at(2) ?? ""))
+        : replacer(String(m.at(1) ?? ""));
+    });
+    if (!changed) break;
+  }
+  return out;
+}
+
+/**
+ * Clean human-readable fallback serializer for LaTeX expressions (and unit tests).
+ * Uses whole-command boundaries so `\left(` never collides with `\le`.
+ */
+export function humanizeLatexString(rawLatex: string): string {
+  let out = rawLatex.trim();
+
+  // Strip sizing delimiters BEFORE symbol replacement so \left( never matches \le
+  out = out.replace(/\\(?:left|right|[bB]igg?)\s*([()[\]|.]|\\[{}])/g, (_, d: string) =>
+    d.startsWith("\\") ? d.slice(1) : d === "." ? "" : d
+  );
+  out = out.replace(/\\(?:left|right|[bB]igg?)(?![a-zA-Z])/g, "");
+
+  // Unwrap nested \text{}, \boldsymbol{}, \mathbf{}, \frac{}{}, \sqrt{}
+  out = replaceBraceCommand(
+    out,
+    /\\(?:text|mathrm|mathbf|mathcal|textbf|textit|boldsymbol|operatorname)\{([^{}]*)\}/g,
+    1,
+    (inner) => inner
+  );
+  out = replaceBraceCommand(
+    out,
+    /\\frac\{([^{}]*)\}\{([^{}]*)\}/g,
+    2,
+    (num, den) => `(${num})/(${den})`
+  );
+  out = replaceBraceCommand(
+    out,
+    /\\sqrt\{([^{}]*)\}/g,
+    1,
+    (inner) => `√(${inner})`
+  );
+
+  for (const [cmd, sym] of LATEX_SYMBOL_ENTRIES) {
+    const escapedCmd = cmd.replace(/\\/g, "\\\\");
+    const cmdRe = new RegExp(`${escapedCmd}(?![a-zA-Z])`, "g");
+    out = out.replace(cmdRe, sym);
+  }
+
+  // Convert LaTeX escaped spaces (\ , \,, \;, \!) into clean spaces
+  out = out.replace(/\\[,;!: ]/g, " ");
+  out = out.replace(/\\([{}%_&#])/g, "\$1");
+  out = out.replace(/\\([a-zA-Z]+)/g, "\$1");
+  return out.replace(/ {2,}/g, " ").trim();
+}
+
+function renderKatexMath(rawLatex: string, displayMode: boolean): React.ReactNode {
+  const cleanedLatex = rawLatex.trim();
+  if (!cleanedLatex) return null;
+
+  try {
+    const html = katex.renderToString(cleanedLatex, {
+      displayMode,
+      throwOnError: false,
+      strict: "ignore",
+      output: "htmlAndMathml",
+    });
+
+    if (displayMode) {
+      return (
+        <span
+          data-no-card-swipe="true"
+          className="my-3.5 px-4 py-3.5 rounded-2xl border block text-center overflow-x-auto"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-subtle)",
+          }}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      );
+    }
+
+    return (
+      <span
+        className="inline-block align-baseline mx-0.5"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  } catch {
+    return <span>{humanizeLatexString(cleanedLatex)}</span>;
+  }
+}
+
+export function tokenizeInlineFormatting(text: string): InlineToken[] {
+  const normalized = text.replace(/\\\*([^\s*][^*\n]*?)\\\*/g, "*\$1*");
+  const parts = normalized.split(
+    /(\$\$[\s\S]+?\$\$|`[^`]+`|\*\*(?:[^*]|\*(?!\*))+\*\*|\$[^$\n]+\$|\*(?!\s)[^*\n]+?(?<!\s)\*)/g
+  );
+  const tokens: InlineToken[] = [];
+
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith("\$\$") && part.endsWith("\$\$") && part.length > 4) {
+      tokens.push({ kind: "display_math", value: part.slice(2, -2) });
+    } else if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      tokens.push({ kind: "code", value: part.slice(1, -1) });
+    } else if (
+      part.startsWith("**") &&
+      part.endsWith("**") &&
+      part.length > 4
+    ) {
+      tokens.push({ kind: "bold", value: part.slice(2, -2) });
+    } else if (part.startsWith("\$") && part.endsWith("\$") && part.length > 2) {
+      tokens.push({ kind: "math", value: part.slice(1, -1) });
+    } else if (
+      part.startsWith("*") &&
+      part.endsWith("*") &&
+      !part.startsWith("**") &&
+      part.length >= 3
+    ) {
+      tokens.push({ kind: "italic", value: part.slice(1, -1) });
+    } else {
+      tokens.push({ kind: "text", value: part });
+    }
+  }
+
+  return tokens;
+}
+
+export function renderInlineBold(
+  text: string,
+  options?: { inTableCell?: boolean; insideBold?: boolean }
+): React.ReactNode {
+  const inTable = Boolean(options?.inTableCell);
+  return tokenizeInlineFormatting(text).map((tok, idx) => {
+    if (tok.kind === "display_math") {
+      return (
+        <React.Fragment key={idx}>
+          {renderKatexMath(tok.value, !inTable)}
+        </React.Fragment>
+      );
+    }
+    if (tok.kind === "bold") {
+      return (
+        <strong
+          key={idx}
+          className="font-bold"
+          style={
+            inTable
+              ? { color: "var(--text-body)" }
+              : { color: "var(--heading-orange)" }
+          }
+        >
+          {renderInlineBold(tok.value, { ...options, insideBold: true })}
+        </strong>
+      );
+    }
+    if (tok.kind === "italic") {
+      return (
+        <em
+          key={idx}
+          className="italic"
+          style={
+            options?.insideBold
+              ? undefined
+              : { color: inTable ? "var(--text-muted)" : "var(--text-body)" }
+          }
+        >
+          {renderInlineBold(tok.value, options)}
+        </em>
+      );
+    }
+    if (tok.kind === "code") {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 rounded-md border text-[0.86em] font-mono whitespace-nowrap"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-body)",
+          }}
+        >
+          {tok.value}
+        </code>
+      );
+    }
+    if (tok.kind === "math") {
+      return (
+        <span
+          key={idx}
+          style={options?.insideBold ? { color: "var(--text-body)" } : undefined}
+        >
+          {renderKatexMath(tok.value, false)}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{tok.value}</React.Fragment>;
+  });
+}
+
+function parseMarkdownTable(
+  lines: string[]
+): { headers: string[]; rows: string[][] } | null {
+  if (lines.length < 2) return null;
+  const splitRow = (row: string) =>
+    row
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+
+  const firstLine = lines.at(0);
+  const secondLine = lines.at(1);
+  if (!firstLine || !secondLine) return null;
+
+  const secondCells = splitRow(secondLine);
+  const hasSeparatorRow =
+    secondCells.length > 0 &&
+    secondCells.every((c) => /^:?-{2,}:?$/.test(c));
+
+  if (hasSeparatorRow) {
+    const headers = splitRow(firstLine);
+    const rows = lines
+      .slice(2)
+      .map(splitRow)
+      .filter((r) => r.length > 0);
+    if (headers.length === 0 || rows.length === 0) return null;
+    return { headers, rows };
+  }
+
+  return null;
+}
+
+interface ParsedListItem {
+  kind: "bullet" | "ordered";
+  orderNumber?: number;
+  paragraphs: string[];
+  children: ParsedListItem[];
+}
+
+function appendLineToListParagraphs(paragraphs: string[], line: string) {
+  if (!line) {
+    if (paragraphs.length > 0 && paragraphs.at(paragraphs.length - 1) !== "") {
+      paragraphs.push("");
+    }
+    return;
+  }
+
+  if (paragraphs.length === 0 || paragraphs.at(paragraphs.length - 1) === "") {
+    if (paragraphs.at(paragraphs.length - 1) === "") {
+      paragraphs[paragraphs.length - 1] = line;
+    } else {
+      paragraphs.push(line);
+    }
+    return;
+  }
+
+  const last = paragraphs.at(paragraphs.length - 1) ?? "";
+  // Keep multi-line $$...$$ blocks intact
+  const openCount = (last.match(/\$\$/g) ?? []).length;
+  if (openCount % 2 === 1) {
+    paragraphs[paragraphs.length - 1] = `${last}\n${line}`;
+    return;
+  }
+  if (line.startsWith("\$\$")) {
+    paragraphs.push(line);
+    return;
+  }
+  if (last.endsWith("\$\$")) {
+    paragraphs.push(line);
+    return;
+  }
+  paragraphs[paragraphs.length - 1] = `${last} ${line}`;
+}
+
+function parseNestedList(rawLines: string[]): ParsedListItem[] | null {
+  const bulletRe = /^(?:[-*•◦▪])\s+(.*)$/;
+  const orderedRe = /^(\d+)[.)]\s+(.*)$/;
+
+  const hasContent = rawLines.some((l) => l.trim().length > 0);
+  if (!hasContent) return null;
+
+  const firstNonEmpty = rawLines.find((l) => l.trim().length > 0)?.trim() ?? "";
+  if (!bulletRe.test(firstNonEmpty) && !orderedRe.test(firstNonEmpty)) {
+    return null;
+  }
+
+  const rootItems: ParsedListItem[] = [];
+
+  for (const rawLine of rawLines) {
+    const indentMatch = rawLine.match(/^[ \t]*/);
+    const indent = (indentMatch?.at(0) ?? "").replace(/\t/g, "  ").length;
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      if (rootItems.length > 0) {
+        const lastRoot = rootItems.at(rootItems.length - 1)!;
+        if (lastRoot.children.length === 0) {
+          appendLineToListParagraphs(lastRoot.paragraphs, "");
+        }
+      }
+      continue;
+    }
+
+    const bMatch = trimmed.match(bulletRe);
+    const oMatch = trimmed.match(orderedRe);
+
+    if (indent >= 2 && rootItems.length > 0) {
+      const parent = rootItems.at(rootItems.length - 1)!;
+      if (bMatch || oMatch) {
+        const parsedOrder = oMatch ? Number.parseInt(oMatch.at(1) ?? "1", 10) : undefined;
+        parent.children.push({
+          kind: bMatch ? "bullet" : "ordered",
+          orderNumber: Number.isFinite(parsedOrder) ? parsedOrder : undefined,
+          paragraphs: [(bMatch?.at(1) ?? oMatch?.at(2) ?? "").trim()],
+          children: [],
+        });
+      } else if (parent.children.length > 0) {
+        appendLineToListParagraphs(
+          parent.children.at(parent.children.length - 1)!.paragraphs,
+          trimmed
+        );
+      } else {
+        appendLineToListParagraphs(parent.paragraphs, trimmed);
+      }
+      continue;
+    }
+
+    if (bMatch || oMatch) {
+      const parsedOrder = oMatch ? Number.parseInt(oMatch.at(1) ?? "1", 10) : undefined;
+      rootItems.push({
+        kind: bMatch ? "bullet" : "ordered",
+        orderNumber: Number.isFinite(parsedOrder) ? parsedOrder : undefined,
+        paragraphs: [(bMatch?.at(1) ?? oMatch?.at(2) ?? "").trim()],
+        children: [],
+      });
+    } else if (rootItems.length > 0) {
+      appendLineToListParagraphs(
+        rootItems.at(rootItems.length - 1)!.paragraphs,
+        trimmed
+      );
+    } else {
+      return null;
+    }
+  }
+
+  return rootItems.length > 0 ? rootItems : null;
+}
+
+function renderListTree(
+  items: ParsedListItem[],
+  depth = 0,
+  dataAttr: Record<string, number> = {}
+): React.ReactNode {
+  if (items.length === 0) return null;
+  const isOrdered = items.at(0)?.kind === "ordered";
+  const ListTag = isOrdered ? "ol" : "ul";
+
+  const listClass = isOrdered
+    ? depth === 0
+      ? "my-4 space-y-3.5 pl-6 list-decimal marker:font-extrabold marker:text-[var(--heading-orange)]"
+      : "mt-2.5 space-y-2 pl-5 list-decimal marker:font-bold marker:text-[var(--text-muted)] text-[0.96em]"
+    : depth === 0
+      ? "my-4 space-y-3 pl-5 list-disc marker:text-[var(--heading-orange)]"
+      : "mt-2.5 space-y-1.5 pl-5 list-[circle] marker:text-[var(--text-muted)] text-[0.96em]";
+
+  return (
+    <ListTag {...(depth === 0 ? dataAttr : {})} className={listClass}>
+      {items.map((item, idx) => {
+        const cleanParas = item.paragraphs.filter((p) => p.trim().length > 0);
+        return (
+          <li
+            key={idx}
+            value={isOrdered ? item.orderNumber : undefined}
+            className="leading-[1.72] pl-1"
+          >
+            <div className="space-y-2">
+              {cleanParas.map((para, pIdx) => (
+                <div key={pIdx}>{renderInlineBold(para)}</div>
+              ))}
+            </div>
+            {item.children.length > 0 && renderListTree(item.children, depth + 1)}
+          </li>
+        );
+      })}
+    </ListTag>
+  );
+}
+
+export function StoryParagraphBlock({
+  text,
+  paragraphIndex,
+}: {
+  text: string;
+  paragraphIndex?: number;
+}) {
+  const rawLines = text.split(/\r?\n/);
+  const trimmedWhole = text.trim();
+  if (!trimmedWhole) return null;
+
+  const dataAttr: Record<string, number> =
+    typeof paragraphIndex === "number"
+      ? { "data-paragraph-index": paragraphIndex }
+      : {};
+
+  if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmedWhole)) {
+    return (
+      <hr
+        {...dataAttr}
+        className="my-6 border-0 border-t"
+        style={{ borderColor: "var(--border-subtle)" }}
+      />
+    );
+  }
+
+  if (trimmedWhole.startsWith("```")) {
+    const firstNewline = trimmedWhole.indexOf("\n");
+    const lang =
+      firstNewline > 3 ? trimmedWhole.slice(3, firstNewline).trim() : "";
+    const body =
+      firstNewline !== -1
+        ? trimmedWhole
+            .slice(firstNewline + 1)
+            .replace(/\n?```\s*$/, "")
+            .trimEnd()
+        : trimmedWhole.replace(/^```|```$/g, "");
+
+    return (
+      <div
+        {...dataAttr}
+        data-no-card-swipe="true"
+        className="my-5 rounded-2xl border overflow-hidden"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        {lang && (
+          <div
+            className="px-4 py-1.5 border-b text-[11px] font-bold uppercase tracking-wider font-mono"
+            style={{
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+            }}
+          >
+            {lang}
+          </div>
+        )}
+        <pre className="p-4 text-[0.84em] leading-relaxed font-mono overflow-x-auto m-0">
+          <code>{body}</code>
+        </pre>
+      </div>
+    );
+  }
+
+  if (
+    trimmedWhole.startsWith("\$\$") &&
+    trimmedWhole.endsWith("\$\$") &&
+    trimmedWhole.length > 4
+  ) {
+    const mathBody = trimmedWhole.slice(2, -2).trim();
+    return <div {...dataAttr}>{renderKatexMath(mathBody, true)}</div>;
+  }
+
+  const nonEmptyTrimmed = rawLines.map((l) => l.trim()).filter(Boolean);
+
+  if (
+    nonEmptyTrimmed.length >= 3 &&
+    nonEmptyTrimmed.every((l) => /^\|.*\|$/.test(l))
+  ) {
+    const parsed = parseMarkdownTable(nonEmptyTrimmed);
+    if (parsed) {
+      return (
+        <div
+          {...dataAttr}
+          data-no-card-swipe="true"
+          className="my-6 overflow-x-auto rounded-2xl border"
+          style={{
+            borderColor: "var(--border-subtle)",
+            backgroundColor: "var(--bg-canvas)",
+          }}
+        >
+          <table className="w-full min-w-[540px] text-left text-[0.92em] border-collapse">
+            <thead>
+              <tr
+                className="border-b"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                {parsed.headers.map((h, i) => (
+                  <th
+                    key={i}
+                    className="px-4 py-3 font-extrabold text-xs uppercase tracking-wider align-bottom"
+                    style={{
+                      color: "var(--heading-orange)",
+                      fontFamily: "var(--font-heading), sans-serif",
+                    }}
+                  >
+                    {renderInlineBold(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {parsed.rows.map((row, rIdx) => (
+                <tr
+                  key={rIdx}
+                  className="border-b last:border-b-0"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  {parsed.headers.map((_, cIdx) => {
+                    const isFirstCol = cIdx === 0;
+                    const isLastCol = cIdx === parsed.headers.length - 1;
+                    return (
+                      <td
+                        key={cIdx}
+                        className={`px-4 py-3.5 align-top leading-[1.6] ${
+                          isFirstCol
+                            ? "font-semibold whitespace-nowrap"
+                            : isLastCol && parsed.headers.length >= 4
+                              ? "min-w-[220px]"
+                              : ""
+                        }`}
+                      >
+                        {renderInlineBold(row.at(cIdx) ?? "", {
+                          inTableCell: true,
+                        })}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+  }
+
+  if (
+    nonEmptyTrimmed.length > 0 &&
+    nonEmptyTrimmed.every((l) => /^>\s?/.test(l))
+  ) {
+    const quoteText = nonEmptyTrimmed
+      .map((l) => l.replace(/^>\s?/, ""))
+      .join(" ");
+    return (
+      <blockquote
+        {...dataAttr}
+        className="my-5 pl-4 pr-3.5 py-3 rounded-r-2xl border-l-4 text-[0.96em] leading-[1.7]"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderLeftColor: "var(--heading-orange)",
+        }}
+      >
+        {renderInlineBold(quoteText)}
+      </blockquote>
+    );
+  }
+
+  const parsedList = parseNestedList(rawLines);
+  if (parsedList) {
+    return <>{renderListTree(parsedList, 0, dataAttr)}</>;
+  }
+
+  return <p {...dataAttr}>{renderInlineBold(trimmedWhole)}</p>;
+}
+
+export function RichMarkdownBlocks({ text }: { text: string }) {
+  const blocks = parseStoryBlocks(text);
+  return (
+    <div className="space-y-2.5">
+      {blocks.map((b, idx) =>
+        b.type === "heading" ? (
+          <h4
+            key={idx}
+            className="text-sm font-extrabold mt-3 mb-1"
+            style={{
+              color: "var(--heading-orange)",
+              fontFamily: "var(--font-heading), sans-serif",
+            }}
+          >
+            {renderInlineBold(b.text)}
+          </h4>
+        ) : (
+          <StoryParagraphBlock key={idx} text={b.text} />
+        )
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="app/globals.css" action="patch">
+<<<<<<< SEARCH
+/* Tactile Card Deck, Emerald Stamp & Amber Like Micro-Animations */
+=======
+/* KaTeX Theme Harmony & Overflow Protection */
+.katex {
+  font-size: 1.05em;
+  color: inherit;
+}
+
+.katex-display {
+  margin: 0 !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* Tactile Card Deck, Emerald Stamp & Amber Like Micro-Animations */
+>>>>>>> REPLACE
+</file>
+
+<file path="tests/visual-dsl-and-parser.test.ts" action="update">
+import { describe, it, expect } from "vitest";
+import {
+  parseAndValidateVisualSpec,
+  summarizeVisualSpecForLike,
+} from "@/lib/visual-schema";
+import { parseVisualStoryBlocks } from "@/lib/reader-engine";
+import {
+  buildStage1BlueprintPrompt,
+  buildStage2BatchPrompt,
+  parseStage1Blueprint,
+  parseStage2Episodes,
+} from "@/lib/llm-pipeline";
+import {
+  repairBrokenOrderedMarkers,
+  resolvePastedStage2Input,
+} from "@/lib/clipboard-markdown";
+import {
+  humanizeLatexString,
+  tokenizeInlineFormatting,
+} from "@/components/TranceReader";
+
+const FENCE = "`".repeat(3);
+
+describe("Milestone 10 — Visual DSL Validators, Auto-Calibrated General Prompts & LaTeX Formatting", () => {
+  it("UC-1 & EC-2: validates visual specs, tolerates code fences & trailing commas, and summarizes for Likes", () => {
+    const fencedFlow = [
+      `${FENCE}json`,
+      `{
+        "type": "architecture_flow",
+        "title": "DNA Transcription Pipeline",
+        "zones": [{"id": "nuc", "label": "Nucleus"}],
+        "nodes": [
+          {"id": "dna", "label": "DNA Template", "icon": "db", "zoneId": "nuc"},
+          {"id": "pol", "label": "RNA Polymerase", "icon": "cpu", "zoneId": "nuc"},
+          {"id": "mrna", "label": "mRNA Strand", "icon": "queue", "zoneId": "nuc"},
+        ],
+        "edges": [{"from": "dna", "to": "pol", "label": "Bind"}, {"from": "pol", "to": "mrna", "label": "Elongate"}],
+        "frames": [
+          {
+            "title": "Initiation",
+            "caption": "RNA Polymerase binds to the promoter region.",
+            "activeNodes": ["dna", "pol"],
+            "nodeStates": {"pol": "active"},
+            "packets": [{"from": "dna", "to": "pol", "label": "Promoter", "color": "curiosity"}],
+          }
+        ]
+      }`,
+      FENCE,
+    ].join("\n");
+
+    const flow = parseAndValidateVisualSpec(fencedFlow);
+    expect(flow?.type).toBe("architecture_flow");
+    if (flow?.type === "architecture_flow") {
+      expect(flow.nodes).toHaveLength(3);
+      expect(summarizeVisualSpecForLike(flow)).toContain(
+        "DNA Transcription Pipeline"
+      );
+    }
+  });
+
+  it("UC-2 & EC-1: extracts inline :::visual blocks while fault-isolating broken JSON and preserving sequential paragraphIndex", () => {
+    const markdown = [
+      "Opening setup paragraph zero.",
+      "",
+      ":::visual",
+      JSON.stringify({
+        type: "state_cells",
+        title: "Valid Visual",
+        frames: [
+          {
+            title: "F1",
+            caption: "Cap",
+            cells: [{ label: "Slot 0", value: "Clean", state: "idle" }],
+          },
+        ],
+      }),
+      ":::",
+      "",
+      "### Sub-Heading After Visual",
+      "",
+      "Paragraph one after first visual.",
+      "",
+      ":::visual",
+      "{ broken json...",
+      ":::",
+      "",
+      "Paragraph two after skipped broken visual.",
+    ].join("\n");
+
+    const blocks = parseVisualStoryBlocks(markdown);
+    expect(blocks.map((b) => b.type)).toEqual([
+      "paragraph",
+      "visual",
+      "heading",
+      "paragraph",
+      "paragraph",
+    ]);
+
+    const paragraphs = blocks.filter((b) => b.type === "paragraph");
+    expect(paragraphs.map((p) => p.paragraphIndex)).toEqual(
+      Array.of(0, 1, 2)
+    );
+  });
+
+  it("UC-3: Stage 1 & Stage 2 prompts are domain-general, auto-calibrate from outcome, and parse calibratedPersona", () => {
+    const stage1 = buildStage1BlueprintPrompt({
+      targetOutcome: "understanding biotechnology",
+      baselineGk: [],
+    });
+    expect(stage1).toContain(
+      "Act as a Master Curriculum Architect and Experienced Domain Practitioner."
+    );
+    expect(stage1).toContain("CALIBRATION RULES (READ FIRST):");
+    expect(stage1).toContain("Broad/Conceptual");
+    expect(stage1).toContain("Career/Interview/Applied");
+    expect(stage1).toContain("Deep/Specialized");
+    expect(stage1).toContain('"calibratedPersona"');
+
+    const blueprintRes = parseStage1Blueprint(
+      JSON.stringify({
+        calibratedPersona:
+          "Biotechnology Educator — Foundational Intuition & Core Molecular Mechanisms",
+        pathTitle: "Foundations of Modern Biotechnology",
+        nodes: [
+          {
+            nodeKey: "ep_01",
+            microTitle: "DNA Replication & Transcription",
+            coreConcept:
+              "How genetic information is copied and transcribed into mRNA",
+            intrigueQuestion:
+              "How does a cell copy 3 billion base pairs in hours with fewer than 1 mistake per billion letters?",
+            prerequisites: [],
+          },
+        ],
+      })
+    );
+    expect(blueprintRes.ok).toBe(true);
+    if (blueprintRes.ok) {
+      expect(blueprintRes.data.calibratedPersona).toContain(
+        "Biotechnology Educator"
+      );
+    }
+
+    const stage2 = buildStage2BatchPrompt({
+      pathTitle: "Foundations of Modern Biotechnology",
+      targetOutcome: "understanding biotechnology",
+      calibratedPersona:
+        "Biotechnology Educator — Foundational Intuition & Core Molecular Mechanisms",
+      completedTitles: [],
+      targetNodes: [
+        {
+          nodeKey: "ep_01",
+          microTitle: "DNA Replication & Transcription",
+          coreConcept: "How genetic information is copied into mRNA",
+          intrigueQuestion: "How does polymerase proofread base pairs?",
+        },
+      ],
+    });
+    expect(stage2).toContain("Experienced Domain Practitioner");
+    expect(stage2).toContain("Biotechnology Educator");
+    expect(stage2).toContain(
+      "CALIBRATION & FIRST-PRINCIPLES RULES (READ FIRST):"
+    );
+    expect(stage2).toContain("THE INTRIGUE HOOK (DO NOT ANSWER IMMEDIATELY):");
+    expect(stage2).toContain("DYNAMIC FORMAT-BY-FUNCTION");
+    expect(stage2).toContain("ZERO FLUFF & STRICT RELEVANCE:");
+    expect(stage2).toContain(":::visual");
+
+    const structuredBlocks = parseVisualStoryBlocks(
+      [
+        "Lead-in framing sentence.",
+        "- **TTL:** Prevents routing loops",
+        "- **CIDR:** Compact prefix notation",
+        "",
+        "1. Client sends SYN",
+        "",
+        "2. Server replies SYN-ACK",
+        "   - Carries MSS option",
+        "",
+        "| Field | Bits |",
+        "|---|---|",
+        "| Port | 16 |",
+      ].join("\n")
+    );
+    const structuredParagraphs = structuredBlocks.filter(
+      (b) => b.type === "paragraph"
+    );
+    expect(structuredParagraphs).toHaveLength(4);
+    expect(structuredParagraphs.at(1)?.text).toContain("\n- **CIDR:**");
+    expect(structuredParagraphs.at(2)?.text).toContain(
+      "\n2. Server replies SYN-ACK\n  - Carries MSS option"
+    );
+    expect(structuredParagraphs.at(3)?.text).toContain(
+      "| Field | Bits |\n|---|---|\n| Port | 16 |"
+    );
+
+    expect(humanizeLatexString("\\text{CO}_2 + O(N \\log N)")).toBe(
+      "CO_2 + O(N log N)"
+    );
+
+    const tokens = tokenizeInlineFormatting(
+      "Complexity is $O(N \\log N)$ using `sort()` with **zero extra RAM** *(Merged into Link)*."
+    );
+    expect(tokens.map((t) => t.kind)).toEqual([
+      "text",
+      "math",
+      "text",
+      "code",
+      "text",
+      "bold",
+      "text",
+      "italic",
+      "text",
+    ]);
+  });
+
+  it("repairs Gemini NaN. ordered-list markers, nested LaTeX inside **bold**, and \\left(\\frac{}{}\\right) macros", () => {
+    const brokenMd = [
+      "### Anatomy of Latency",
+      "",
+      "NaN. **Processing Delay ($d_{\\text{proc}}$):** Router header inspection.",
+      "",
+      "NaN. **Transmission Delay ($d_{\\text{trans}}$):** Pushing \\*all\\* $L$ bits:",
+      "   \$\$",
+      "   d_{\\text{trans}} = \\frac{4,000\\text{ bits}}{10^{10}\\text{ bits/s}}",
+      "   \$\$",
+      "",
+      "### Resolution",
+      "",
+      "NaN. **First Step:** Resets numbering per section.",
+    ].join("\n");
+
+    const repaired = repairBrokenOrderedMarkers(brokenMd);
+    expect(repaired).toContain("1. **Processing Delay");
+    expect(repaired).toContain("2. **Transmission Delay");
+    expect(repaired).toContain("1. **First Step:**");
+    expect(repaired).not.toContain("NaN.");
+
+    // Verify humanizeLatexString handles \left(, \right), nested \frac{}{}, \boldsymbol, \ldots, and \ spaces
+    expect(
+      humanizeLatexString(
+        "\\min\\left(R,\\ \\frac{4,000\\text{ bits}}{10^{10}\\text{ bps}}\\right) + \\boldsymbol{30\\text{ ms}} + R_1, \\ldots, R_n"
+      )
+    ).toBe(
+      "min(R, (4,000 bits)/(10^{10} bps)) + 30 ms + R_1, ..., R_n"
+    );
+
+    // Verify nested math inside bold tokenizes cleanly when recursing
+    const outerTokens = tokenizeInlineFormatting(
+      "**Processing Delay ($d_{\\text{proc}}$):**"
+    );
+    expect(outerTokens.at(0)?.kind).toBe("bold");
+    const innerTokens = tokenizeInlineFormatting(
+      outerTokens.at(0)?.value ?? ""
+    );
+    expect(innerTokens.some((t) => t.kind === "math")).toBe(true);
+  });
+
+  it("preserves Gemini Enterprise rich HTML clipboard formatting including 5-column layer tables like image.png", () => {
+    const geminiHtml = [
+      "<p>===NODE: ep_01===</p>",
+      "<p>---GK---</p>",
+      '<ul><li><p><strong style="font-weight:700">Packet:</strong> Network-layer protocol data unit.</p></li></ul>',
+      "<p>---BODY---</p>",
+      "<p>Why does upgrading a link from <code>1 Gbps</code> to <code>10 Gbps</code> sometimes yield <strong>zero</strong> speedup?</p>",
+      "<h3><strong>1. OSI vs TCP/IP Layering</strong></h3>",
+      "<table>",
+      "<thead><tr><th>Layer</th><th>OSI</th><th>TCP/IP</th><th>PDU</th><th>Function</th></tr></thead>",
+      "<tbody>",
+      '<tr><td>L4</td><td><strong>Transport</strong></td><td>Transport</td><td><strong>Segment</strong> (<code>TCP</code>) / <strong>Datagram</strong> (<code>UDP</code>)</td><td>End-to-end port addressing (<code>TCP</code> <span class="katex"><annotation encoding="application/x-tex">20\\text{ B}</annotation><span class="katex-html">20 B</span></span> header)</td></tr>',
+      "<tr><td>L1</td><td><strong>Physical</strong></td><td><em>(Merged into Link)</em></td><td><strong>Bits</strong></td><td>Raw signal transmission over copper or fiber</td></tr>",
+      "</tbody>",
+      "</table>",
+      "<p>Export to Sheets</p>",
+      '<div class="katex-display"><span class="katex"><annotation encoding="application/x-tex">d_{\\text{trans}} = \\frac{L}{R}</annotation><span class="katex-html">L/R</span></span></div>',
+      '<p>:::visual<br>{"type":"state_cells","title":"Buffer","frames":[{"title":"F1","caption":"Cap","cells":[{"label":"Slot","value":"OK","state":"active"}]}]}<br>:::</p>',
+      "<p>---TWIST---</p>",
+      "<p>TYPE: production_pitfall</p>",
+      "<p>TEXT: Small payloads are RTT-bound rather than bandwidth-bound.</p>",
+      "<p>===END_NODE===</p>",
+    ].join("");
+
+    const strippedPlain =
+      "===NODE: ep_01===\n---GK---\nPacket: Network-layer protocol data unit.\n---BODY---\nWhy does upgrading a link...";
+
+    const resolved = resolvePastedStage2Input({
+      html: geminiHtml,
+      plainText: strippedPlain,
+    });
+
+    expect(resolved.usedRichHtml).toBe(true);
+    expect(resolved.text).toContain("### 1. OSI vs TCP/IP Layering");
+    expect(resolved.text).toContain(
+      "| L4 | **Transport** | Transport | **Segment** (`TCP`) / **Datagram** (`UDP`) | End-to-end port addressing (`TCP` $20\\text{ B}$ header) |"
+    );
+    expect(resolved.text).toContain("*(Merged into Link)*");
+    expect(resolved.text).not.toContain("Export to Sheets");
+    expect(resolved.text).toContain("$$\nd_{\\text{trans}} = \\frac{L}{R}\n$$");
+
+    const parsedEp = parseStage2Episodes(resolved.text, new Set(["ep_01"]));
+    expect(parsedEp.ok).toBe(true);
+    if (parsedEp.ok) {
+      const ep = parsedEp.episodes.at(0)!;
+      const storyBlocks = parseVisualStoryBlocks(ep.bodyMarkdown);
+      expect(storyBlocks.some((b) => b.type === "heading")).toBe(true);
+      expect(storyBlocks.some((b) => b.type === "visual")).toBe(true);
+    }
+  });
+});
+</file>
+
+<command cwd="." reason="Install katex + types, then run all unit tests, TypeScript check, and ESLint">
+npm install katex @types/katex && npm test && npx tsc --noEmit && npm run lint
+</command>
+
+<patch_complete />

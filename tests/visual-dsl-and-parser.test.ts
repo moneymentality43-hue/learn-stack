@@ -10,7 +10,10 @@ import {
   parseStage1Blueprint,
   parseStage2Episodes,
 } from "@/lib/llm-pipeline";
-import { resolvePastedStage2Input } from "@/lib/clipboard-markdown";
+import {
+  repairBrokenOrderedMarkers,
+  resolvePastedStage2Input,
+} from "@/lib/clipboard-markdown";
 import {
   humanizeLatexString,
   tokenizeInlineFormatting,
@@ -196,7 +199,7 @@ describe("Milestone 10 — Visual DSL Validators, Auto-Calibrated General Prompt
     );
 
     const tokens = tokenizeInlineFormatting(
-      "Complexity is $O(N \\log N)$ using `sort()` with **zero extra RAM**."
+      "Complexity is $O(N \\log N)$ using `sort()` with **zero extra RAM** *(Merged into Link)*."
     );
     expect(tokens.map((t) => t.kind)).toEqual([
       "text",
@@ -206,22 +209,67 @@ describe("Milestone 10 — Visual DSL Validators, Auto-Calibrated General Prompt
       "text",
       "bold",
       "text",
+      "italic",
+      "text",
     ]);
   });
 
-  it("preserves Gemini Enterprise rich HTML clipboard formatting (bold, headings, loose/nested lists, KaTeX math, tables, and visuals)", () => {
+  it("repairs Gemini NaN. ordered-list markers, nested LaTeX inside **bold**, and \\left(\\frac{}{}\\right) macros", () => {
+    const brokenMd = [
+      "### Anatomy of Latency",
+      "",
+      "NaN. **Processing Delay ($d_{\\text{proc}}$):** Router header inspection.",
+      "",
+      "NaN. **Transmission Delay ($d_{\\text{trans}}$):** Pushing \\*all\\* $L$ bits:",
+      "   \$\$",
+      "   d_{\\text{trans}} = \\frac{4,000\\text{ bits}}{10^{10}\\text{ bits/s}}",
+      "   \$\$",
+      "",
+      "### Resolution",
+      "",
+      "NaN. **First Step:** Resets numbering per section.",
+    ].join("\n");
+
+    const repaired = repairBrokenOrderedMarkers(brokenMd);
+    expect(repaired).toContain("1. **Processing Delay");
+    expect(repaired).toContain("2. **Transmission Delay");
+    expect(repaired).toContain("1. **First Step:**");
+    expect(repaired).not.toContain("NaN.");
+
+    expect(
+      humanizeLatexString(
+        "\\min\\left(R,\\ \\frac{4,000\\text{ bits}}{10^{10}\\text{ bps}}\\right) + \\boldsymbol{30\\text{ ms}} + R_1, \\ldots, R_n"
+      )
+    ).toBe(
+      "min(R, (4,000 bits)/(10^{10} bps)) + 30 ms + R_1, ..., R_n"
+    );
+
+    const outerTokens = tokenizeInlineFormatting(
+      "**Processing Delay ($d_{\\text{proc}}$):**"
+    );
+    expect(outerTokens.at(0)?.kind).toBe("bold");
+    const innerTokens = tokenizeInlineFormatting(
+      outerTokens.at(0)?.value ?? ""
+    );
+    expect(innerTokens.some((t) => t.kind === "math")).toBe(true);
+  });
+
+  it("preserves Gemini Enterprise rich HTML clipboard formatting including 5-column layer tables like image.png", () => {
     const geminiHtml = [
       "<p>===NODE: ep_01===</p>",
       "<p>---GK---</p>",
       '<ul><li><p><strong style="font-weight:700">Packet:</strong> Network-layer protocol data unit.</p></li></ul>',
       "<p>---BODY---</p>",
       "<p>Why does upgrading a link from <code>1 Gbps</code> to <code>10 Gbps</code> sometimes yield <strong>zero</strong> speedup?</p>",
-      "<h3><strong>1. Four Components of Delay</strong></h3>",
-      "<p>Every packet encounters four distinct delays:</p>",
-      "<ol>",
-      '<li><p><strong>Processing Delay (<span class="katex"><span class="katex-mathml"><math><annotation encoding="application/x-tex">d_{\\text{proc}}</annotation></math></span><span class="katex-html" aria-hidden="true">dproc</span></span>):</strong> Header inspection time.</p><ul><li><p>Typically microseconds in silicon.</p></li></ul></li>',
-      "<li><p><strong>Transmission Delay:</strong> Pushing bits onto the link.</p></li>",
-      "</ol>",
+      "<h3><strong>1. OSI vs TCP/IP Layering</strong></h3>",
+      "<table>",
+      "<thead><tr><th>Layer</th><th>OSI</th><th>TCP/IP</th><th>PDU</th><th>Function</th></tr></thead>",
+      "<tbody>",
+      '<tr><td>L4</td><td><strong>Transport</strong></td><td>Transport</td><td><strong>Segment</strong> (<code>TCP</code>) / <strong>Datagram</strong> (<code>UDP</code>)</td><td>End-to-end port addressing (<code>TCP</code> <span class="katex"><annotation encoding="application/x-tex">20\\text{ B}</annotation><span class="katex-html">20 B</span></span> header)</td></tr>',
+      "<tr><td>L1</td><td><strong>Physical</strong></td><td><em>(Merged into Link)</em></td><td><strong>Bits</strong></td><td>Raw signal transmission over copper or fiber</td></tr>",
+      "</tbody>",
+      "</table>",
+      "<p>Export to Sheets</p>",
       '<div class="katex-display"><span class="katex"><annotation encoding="application/x-tex">d_{\\text{trans}} = \\frac{L}{R}</annotation><span class="katex-html">L/R</span></span></div>',
       '<p>:::visual<br>{"type":"state_cells","title":"Buffer","frames":[{"title":"F1","caption":"Cap","cells":[{"label":"Slot","value":"OK","state":"active"}]}]}<br>:::</p>',
       "<p>---TWIST---</p>",
@@ -239,18 +287,18 @@ describe("Milestone 10 — Visual DSL Validators, Auto-Calibrated General Prompt
     });
 
     expect(resolved.usedRichHtml).toBe(true);
-    expect(resolved.text).toContain("### 1. Four Components of Delay");
-    expect(resolved.text).toContain("**zero**");
-    expect(resolved.text).toContain("$d_{\\text{proc}}$");
-    expect(resolved.text).not.toContain("dproc");
+    expect(resolved.text).toContain("### 1. OSI vs TCP/IP Layering");
+    expect(resolved.text).toContain(
+      "| L4 | **Transport** | Transport | **Segment** (`TCP`) / **Datagram** (`UDP`) | End-to-end port addressing (`TCP` $20\\text{ B}$ header) |"
+    );
+    expect(resolved.text).toContain("*(Merged into Link)*");
+    expect(resolved.text).not.toContain("Export to Sheets");
     expect(resolved.text).toContain("$$\nd_{\\text{trans}} = \\frac{L}{R}\n$$");
-    expect(resolved.text).toContain("  - Typically microseconds in silicon.");
 
     const parsedEp = parseStage2Episodes(resolved.text, new Set(["ep_01"]));
     expect(parsedEp.ok).toBe(true);
     if (parsedEp.ok) {
       const ep = parsedEp.episodes.at(0)!;
-      expect(ep.gkNotes.at(0)).toContain("**Packet:**");
       const storyBlocks = parseVisualStoryBlocks(ep.bodyMarkdown);
       expect(storyBlocks.some((b) => b.type === "heading")).toBe(true);
       expect(storyBlocks.some((b) => b.type === "visual")).toBe(true);

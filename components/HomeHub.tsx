@@ -10,6 +10,7 @@ import {
   ArrowRight,
   Sparkles,
   ArrowLeft,
+  CheckCircle2,
 } from "lucide-react";
 import type { PublicUser } from "@/lib/auth-service";
 import {
@@ -184,7 +185,7 @@ export function HomeHub({
             <p className="text-sm" style={{ color: "var(--text-muted)" }}>
               {allDone
                 ? "Every node in this prerequisite DAG has been completed."
-                : "Copy the next 3-Module Batch Prompt in Plan Studio and paste your Web LLM's output to continue."}
+                : "Copy the next 2-Module Batch Prompt in Plan Studio and paste your Web LLM's output to continue."}
             </p>
             {!allDone && (
               <button
@@ -199,7 +200,7 @@ export function HomeHub({
                   fontFamily: "var(--font-heading), sans-serif",
                 }}
               >
-                Generate Next 3 Modules in Plan &rarr;
+                Generate Next 2 Modules in Plan &rarr;
               </button>
             )}
           </div>
@@ -311,16 +312,25 @@ export function HomeHub({
         }`}
         style={{
           backgroundColor: "var(--bg-card)",
-          borderColor: "var(--border-subtle)",
+          borderColor:
+            !path.isPaused && (done === pNodes.length && pNodes.length > 0)
+              ? "var(--accent-mastery)"
+              : "var(--border-subtle)",
         }}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
             <h3
-              className="text-base font-extrabold leading-snug"
+              className="text-base font-extrabold leading-snug inline-flex items-center gap-1.5"
               style={{ fontFamily: "var(--font-heading), sans-serif" }}
             >
-              {path.title}
+              {(done > 0 || pendingQuestionsCount > 0) && (
+                <CheckCircle2
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: "var(--accent-mastery)" }}
+                />
+              )}
+              <span>{path.title}</span>
             </h3>
             <p
               className="text-xs line-clamp-1"
@@ -376,26 +386,37 @@ export function HomeHub({
             className="flex items-center justify-between text-xs font-bold"
             style={{ fontFamily: "var(--font-heading), sans-serif" }}
           >
-            <span style={{ color: "var(--text-muted)" }}>
+            <span
+              className="inline-flex items-center gap-1"
+              style={{
+                color:
+                  done > 0 ? "var(--accent-mastery)" : "var(--text-muted)",
+              }}
+            >
+              {done > 0 && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
               {done}/{pNodes.length} Mastered ({pct}%)
             </span>
 
             {!path.isPaused && (
               <span
+                className="inline-flex items-center gap-1"
                 style={{
                   color:
-                    pendingQuestionsCount > 0
-                      ? "var(--accent-curiosity)"
-                      : readyCount > 0
-                        ? "var(--accent-mastery)"
-                        : "var(--accent-curiosity)",
+                    pendingQuestionsCount > 0 || readyCount > 0
+                      ? "var(--accent-mastery)"
+                      : "var(--accent-curiosity)",
                 }}
               >
-                {pendingQuestionsCount > 0
-                  ? `${pendingQuestionsCount} Practice Queued`
-                  : readyCount > 0
-                    ? `${readyCount} Ready`
-                    : "Refuel in Plan →"}
+                {pendingQuestionsCount > 0 ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    {`Concept Read · ${pendingQuestionsCount} Practice`}
+                  </>
+                ) : readyCount > 0 ? (
+                  `${readyCount} Ready`
+                ) : (
+                  "Refuel in Plan →"
+                )}
               </span>
             )}
           </div>
@@ -403,6 +424,10 @@ export function HomeHub({
       </div>
     );
   }
+
+  const isResumeConceptRead =
+    resumeCandidate !== null &&
+    getNodeStage(resumeCandidate.node) === "questions";
 
   return (
     <div className="space-y-7">
@@ -415,7 +440,9 @@ export function HomeHub({
           className="w-full rounded-2xl border p-4 flex items-center justify-between gap-3 text-left cursor-pointer transition-all hover:shadow-xs"
           style={{
             backgroundColor: "var(--bg-card)",
-            borderColor: "var(--accent-curiosity)",
+            borderColor: isResumeConceptRead
+              ? "var(--accent-mastery)"
+              : "var(--accent-curiosity)",
           }}
         >
           <div className="flex items-center gap-3 min-w-0">
@@ -423,20 +450,31 @@ export function HomeHub({
               className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
               style={{ backgroundColor: "var(--bg-canvas)" }}
             >
-              <Zap
-                className="w-4 h-4"
-                style={{ color: "var(--accent-curiosity)" }}
-              />
+              {isResumeConceptRead ? (
+                <CheckCircle2
+                  className="w-4 h-4"
+                  style={{ color: "var(--accent-mastery)" }}
+                />
+              ) : (
+                <Zap
+                  className="w-4 h-4"
+                  style={{ color: "var(--accent-curiosity)" }}
+                />
+              )}
             </div>
             <div className="min-w-0">
               <div
                 className="text-[11px] font-extrabold uppercase tracking-wider"
                 style={{
-                  color: "var(--accent-curiosity)",
+                  color: isResumeConceptRead
+                    ? "var(--accent-mastery)"
+                    : "var(--accent-curiosity)",
                   fontFamily: "var(--font-heading), sans-serif",
                 }}
               >
-                Resume · {resumeCandidate.stageLabel}
+                {isResumeConceptRead
+                  ? `Concept Read ✓ · ${resumeCandidate.stageLabel}`
+                  : `Resume · ${resumeCandidate.stageLabel}`}
               </div>
               <div
                 className="text-sm font-bold truncate"
@@ -448,7 +486,11 @@ export function HomeHub({
           </div>
           <ArrowRight
             className="w-4 h-4 shrink-0"
-            style={{ color: "var(--accent-curiosity)" }}
+            style={{
+              color: isResumeConceptRead
+                ? "var(--accent-mastery)"
+                : "var(--accent-curiosity)",
+            }}
           />
         </button>
       )}

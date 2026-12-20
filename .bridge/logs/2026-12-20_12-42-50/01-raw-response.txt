@@ -1,0 +1,757 @@
+<repo name="scroll-novel-learn" id="ec7cfdd4" />
+
+<summary>
+Stabilize all previous KaTeX + rich-formatting changes (fixing nested brace unwrapping in TranceReader.tsx, updating app/globals.css and prompt/stage2-episode.ts without re-patching already-updated files) and add the Feed-style animated EmeraldCheckStamp tick mark in CardDeckReader.tsx (Home Path Reader) upon completing a Concept via swipe/advance.
+</summary>
+
+<file path="components/TranceReader.tsx" action="patch">
+<<<<<<< SEARCH
+function replaceBraceCommand(
+  input: string,
+  cmdPattern: RegExp,
+  argCount: 1 | 2,
+  replacer: (...args: string[]) => string
+): string {
+  let out = input;
+  for (let pass = 0; pass < 5; pass++) {
+    let changed = false;
+    out = out.replace(cmdPattern, (...m) => {
+      changed = true;
+      return argCount === 2
+        ? replacer(String(m.at(1) ?? ""), String(m.at(2) ?? ""))
+        : replacer(String(m.at(1) ?? ""));
+    });
+    if (!changed) break;
+  }
+  return out;
+}
+
+/**
+ * Clean human-readable fallback serializer for LaTeX expressions (and unit tests).
+ * Uses whole-command boundaries so `\left(` never collides with `\le`.
+ */
+export function humanizeLatexString(rawLatex: string): string {
+  let out = rawLatex.trim();
+
+  out = out.replace(/\\(?:left|right|[bB]igg?)\s*([()[\]|.]|\\[{}])/g, (_, d: string) =>
+    d.startsWith("\\") ? d.slice(1) : d === "." ? "" : d
+  );
+  out = out.replace(/\\(?:left|right|[bB]igg?)(?![a-zA-Z])/g, "");
+
+  out = replaceBraceCommand(
+    out,
+    /\\(?:text|mathrm|mathbf|mathcal|textbf|textit|boldsymbol|operatorname)\{([^{}]*)\}/g,
+    1,
+    (inner) => inner
+  );
+  out = replaceBraceCommand(
+    out,
+    /\\frac\{([^{}]*)\}\{([^{}]*)\}/g,
+    2,
+    (num, den) => `(${num})/(${den})`
+  );
+  out = replaceBraceCommand(
+    out,
+    /\\sqrt\{([^{}]*)\}/g,
+    1,
+    (inner) => `√(${inner})`
+  );
+=======
+function readBalancedGroup(
+  str: string,
+  openBraceIdx: number
+): { content: string; endIdx: number } | null {
+  if (str.at(openBraceIdx) !== "{") return null;
+  let depth = 0;
+  for (let i = openBraceIdx; i < str.length; i++) {
+    const ch = str.at(i);
+    if (ch === "\\" && i + 1 < str.length) {
+      i++;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        return { content: str.slice(openBraceIdx + 1, i), endIdx: i + 1 };
+      }
+    }
+  }
+  return null;
+}
+
+function unwrapBalancedCommands(input: string): string {
+  let out = input;
+  const cmdRe =
+    /\\(text|mathrm|mathbf|mathcal|textbf|textit|boldsymbol|operatorname|sqrt|frac)(?![a-zA-Z])\s*\{/;
+
+  for (let guard = 0; guard < 40; guard++) {
+    const match = cmdRe.exec(out);
+    if (!match) break;
+    const cmd = match.at(1) ?? "";
+    const firstBrace = match.index + match[0].length - 1;
+    const arg1 = readBalancedGroup(out, firstBrace);
+    if (!arg1) break;
+
+    if (cmd === "frac") {
+      let nextIdx = arg1.endIdx;
+      while (nextIdx < out.length && /\s/.test(out.at(nextIdx) ?? "")) {
+        nextIdx++;
+      }
+      const arg2 = readBalancedGroup(out, nextIdx);
+      if (!arg2) break;
+      out =
+        out.slice(0, match.index) +
+        `(${arg1.content})/(${arg2.content})` +
+        out.slice(arg2.endIdx);
+    } else if (cmd === "sqrt") {
+      out =
+        out.slice(0, match.index) +
+        `√(${arg1.content})` +
+        out.slice(arg1.endIdx);
+    } else {
+      out =
+        out.slice(0, match.index) + arg1.content + out.slice(arg1.endIdx);
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Clean human-readable fallback serializer for LaTeX expressions (and unit tests).
+ * Uses balanced-brace unwrapping and whole-command boundaries so `\left(` never collides with `\le`.
+ */
+export function humanizeLatexString(rawLatex: string): string {
+  let out = rawLatex.trim();
+
+  out = out.replace(
+    /\\(?:left|right|[bB]igg?)\s*([()[\]|.]|\\[{}])/g,
+    (_, d: string) => (d.startsWith("\\") ? d.slice(1) : d === "." ? "" : d)
+  );
+  out = out.replace(/\\(?:left|right|[bB]igg?)(?![a-zA-Z])/g, "");
+
+  out = unwrapBalancedCommands(out);
+>>>>>>> REPLACE
+</file>
+
+<file path="app/globals.css" action="update">
+@import "tailwindcss";
+
+:root,
+[data-theme="parchment"] {
+  --bg-canvas: #F6F1E7;
+  --bg-card: #EFE8D8;
+  --text-body: #1F2124;
+  --text-muted: #6E6A61;
+  --accent-curiosity: #D95D39;
+  --accent-mastery: #2E7D5B;
+  --accent-like: #F59E0B;
+  --heading-orange: #EA580C;
+  --border-subtle: #DFD6C3;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="parchment"]) {
+    --bg-canvas: #12141A;
+    --bg-card: #1A1D26;
+    --text-body: #DED9CE;
+    --text-muted: #8A93A2;
+    --accent-curiosity: #F59E0B;
+    --accent-mastery: #10B981;
+    --accent-like: #F59E0B;
+    --heading-orange: #FB923C;
+    --border-subtle: #272B38;
+  }
+}
+
+[data-theme="midnight"] {
+  --bg-canvas: #12141A;
+  --bg-card: #1A1D26;
+  --text-body: #DED9CE;
+  --text-muted: #8A93A2;
+  --accent-curiosity: #F59E0B;
+  --accent-mastery: #10B981;
+  --accent-like: #F59E0B;
+  --heading-orange: #FB923C;
+  --border-subtle: #272B38;
+}
+
+/* Hide scrollbars globally while preserving smooth native touch/wheel scrolling */
+html,
+body,
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-body);
+  min-height: 100dvh;
+  overscroll-behavior-y: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Gemini-Enterprise-Grade Deep-Dive Typography & Spacing */
+.story-reader {
+  font-size: clamp(16.5px, 1.9vw, 18px);
+  line-height: 1.72;
+  max-width: 65ch;
+  letter-spacing: 0.01em;
+  margin-inline: auto;
+  padding-inline: 22px;
+}
+
+.story-reader p {
+  margin-bottom: 1.15em;
+}
+
+.story-reader h1 {
+  color: var(--heading-orange);
+}
+
+.story-reader h3 {
+  font-family: var(--font-heading), sans-serif;
+  font-weight: 800;
+  font-size: 1.24rem;
+  line-height: 1.35;
+  margin-top: 2em;
+  margin-bottom: 0.75em;
+  padding-left: 0.7rem;
+  color: var(--heading-orange);
+  border-left: 3px solid var(--heading-orange);
+}
+
+/* KaTeX Theme Harmony & Overflow Protection */
+.katex {
+  font-size: 1.05em;
+  color: inherit;
+}
+
+.katex-display {
+  margin: 0 !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* Tactile Card Deck, Emerald Stamp & Amber Like Micro-Animations */
+.card-touch-surface {
+  touch-action: manipulation;
+}
+
+@keyframes emeraldStampPop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.14);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes amberLikeBurst {
+  0% {
+    transform: scale(0.55) translateY(4px);
+    opacity: 0;
+  }
+  50% {
+    transform: scale(1.18) translateY(-2px);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes cardDealIn {
+  0% {
+    transform: translate3d(22px, 0, 0);
+    opacity: 0.25;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.animate-emerald-stamp {
+  animation: emeraldStampPop 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-amber-burst {
+  animation: amberLikeBurst 340ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-card-deal {
+  animation: cardDealIn 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+</file>
+
+<file path="prompt/stage2-episode.ts" action="update">
+import type { LocalConceptNode } from "@/lib/db";
+
+export const STAGE2_GK_PLACEHOLDER =
+  "(2–3 concise 1-sentence prerequisite definitions, or leave blank only if zero prerequisites apply)";
+
+/**
+ * Stage 2 Episode Batch Prompt (First-Principles + Dynamic Format-by-Function).
+ *
+ * Dynamic placeholders:
+ * - params.pathTitle: Learning Path title
+ * - params.targetOutcome: Learner's goal statement
+ * - params.calibratedPersona: Optional persona saved from Stage 1 Blueprint
+ * - params.completedTitles: Prerequisite modules already completed in this Path
+ * - params.targetNodes: Batch of concept nodes to generate now
+ * - params.likedExamplesPromptBlock: Optional taste calibration block from Liked Vault
+ */
+export function buildStage2BatchPrompt(params: {
+  pathTitle: string;
+  targetOutcome: string;
+  calibratedPersona?: string | null;
+  completedTitles: string[];
+  targetNodes: Pick<
+    LocalConceptNode,
+    "nodeKey" | "microTitle" | "coreConcept" | "intrigueQuestion"
+  >[];
+  likedExamplesPromptBlock?: string;
+}): string {
+  const personaLine = params.calibratedPersona?.trim()
+    ? `CALIBRATED PERSONA & DEPTH: ${params.calibratedPersona.trim()}`
+    : "";
+
+  const knownContext =
+    params.completedTitles.length > 0
+      ? `Prerequisite modules already covered in this Path: ${params.completedTitles.join("; ")}.`
+      : "These are foundational starting modules in this Path.";
+
+  const nodeSpecsText = params.targetNodes
+    .map(
+      (n, idx) =>
+        `${idx + 1}. NODE KEY: ${n.nodeKey}\n   CONCEPT TITLE: ${n.microTitle}\n   SCOPE: ${n.coreConcept}\n   CURIOSITY QUESTION: ${n.intrigueQuestion}`
+    )
+    .join("\n\n");
+
+  const tasteCalibrationSection = params.likedExamplesPromptBlock?.trim()
+    ? [
+        "",
+        "LEARNER TASTE & FRAMING CALIBRATION (Mirror what worked in these previously liked excerpts/visuals):",
+        params.likedExamplesPromptBlock.trim(),
+      ].join("\n")
+    : "";
+
+  return [
+    `Act as a Master Educator, Experienced Domain Practitioner, and Visual Explainer teaching "${params.pathTitle}".`,
+    `TARGET LEARNING OUTCOME: "${params.targetOutcome.trim()}"`,
+    personaLine,
+    knownContext,
+    tasteCalibrationSection,
+    "",
+    "CALIBRATION & FIRST-PRINCIPLES RULES (READ FIRST):",
+    "1. ALWAYS BUILD FROM SCRATCH: Never assume the learner already knows the module's terminology. Regardless of the target outcome, you MUST establish crisp definitions and concrete facts first, explain how the mechanism works step-by-step second, and introduce practical applications/trade-offs third.",
+    "2. CALIBRATE DEPTH & TONE FROM TARGET LEARNING OUTCOME:",
+    '- Broad/Conceptual (e.g., "understanding biotechnology"): Build from plain-English definitions, concrete facts, and clear mental models—avoid dense academic jargon or heavy equations.',
+    '- Career/Interview/Applied (e.g., "SDE-1 interview"): Build from exact technical definitions, structural facts (headers, sizes, formulas), and step-by-step mechanics into practical engineering workflows, when-to-use-what trade-offs, and interview/production pitfalls.',
+    '- Deep/Specialized (e.g., "CUDA kernel optimization"): Build from formal definitions and hardware/mathematical primitives into low-level execution mechanics and exact formulations.',
+    "",
+    `Write complete, full-length, richly formatted guides (aim for 1,000–1,400+ words per module—never compress, summarize, or cut corners on later modules) for the ${params.targetNodes.length} module(s) listed below.`,
+    "",
+    "STRICT CONTENT, STRUCTURE & PRESENTATION RULES:",
+    "1. THE INTRIGUE HOOK (DO NOT ANSWER IMMEDIATELY):",
+    "   Open `---BODY---` with a crisp 2–3 sentence hook centred on the `CURIOSITY QUESTION` to spark interest and highlight why a seemingly simple behavior is surprising in real systems. **DO NOT answer or explain the Curiosity Question in the opening.** Explicitly transition into building the foundational concepts from scratch first, and save the full answer for the final sub-section once the reader has all the facts needed to understand it effortlessly.",
+    "2. DYNAMIC FORMAT-BY-FUNCTION (DO NOT RESTRICT TO PROSE PARAGRAPHS):",
+    "   Use `###` for section headings and `**bold**` for key terms and essential statements (both highlight in orange automatically). Format the text into clear, well-spaced structures based on what makes each part easiest to read—short paragraphs for core intuition, bullet points (`- `) and indented sub-bullets for properties or key facts, numbered lists (`1. `) for step-by-step mechanics, and Markdown tables for layer/protocol/trade-off comparisons. Space content generously so nothing feels cluttered.",
+    "3. ZERO FLUFF & STRICT RELEVANCE:",
+    "   Include zero fluff and no unrelated or tangential details. Never talk in circles—every sentence must directly build the reader's understanding of the topic.",
+    "4. CLEAN NOTATION:",
+    "   Include math, chemical, or code notation where it genuinely increases understanding (use `` `inline code` `` for identifiers/IPs/headers/syscalls, `$...$` for inline math/units, and standalone `$$...$$` blocks for key formulas/equations, defining every variable immediately).",
+    "5. INLINE INTERACTIVE VISUALS (`:::visual ... :::`):",
+    "   Since visuals render interactively and do not add text bloat, embed as many clean, uncluttered `:::visual` JSON blocks inside `---BODY---` as needed whenever they deepen the reader's understanding. Always place a visual AFTER the terms shown in it have been defined, and make visuals complement the text (highlighting spatial movement, protocol sequences, state mutations, or decision criteria) rather than copying adjacent text verbatim. Keep node labels short (2–4 words max), edge labels <=14 chars, and 3–5 nodes per flow.",
+    "   Available visual types (use whichever fit best and as often as helpful):",
+    "   - `architecture_flow`: Animated step frames (3–5 frames) with moving packets, icons from `client|server|db|cache|queue|cpu|gpu|disk|lock|network|cloud`, and `nodeStates` from `healthy|bottleneck|failed|active`:",
+    '     `{"type":"architecture_flow","title":"...","nodes":[{"id":"n1","label":"Input","icon":"client"},{"id":"n2","label":"Core Process","icon":"cpu"}],"edges":[{"from":"n1","to":"n2","label":"Trigger"}],"frames":[{"title":"Step 1","caption":"Clear step caption","activeNodes":["n1","n2"],"nodeStates":{"n2":"healthy"},"nodeBadges":{"n2":"Active"},"packets":[{"from":"n1","to":"n2","label":"Flow","color":"mastery"}]}]}`',
+    "   - `before_after`: Side-by-side comparison contrasting a Naive/Broken approach vs. the Proper Mechanism.",
+    "   - `sequence_timeline`: Step-by-step interactions between actors:",
+    '     `{"type":"sequence_timeline","title":"...","actors":[{"id":"a","label":"Step A"},{"id":"b","label":"Step B"}],"steps":[{"from":"a","to":"b","label":"Signal","kind":"request|response|error|timeout","note":"Clear explanation"}]}`',
+    "   - `state_cells`: Frame-by-frame header, buffer, or state changes:",
+    '     `{"type":"state_cells","title":"...","frames":[{"title":"Stage 1","caption":"...","cells":[{"label":"Item 1","value":"State","state":"idle|active|dirty|evicted|mastery","pointer":"focus"}]}]}`',
+    "   - `decision_matrix`: Structured trade-off and \"when-to-use-what\" comparison:",
+    '     `{"type":"decision_matrix","title":"...","columns":["Option A","Option B"],"rows":[{"criterion":"Best For","values":["Case X","Case Y"],"winnerIndex":1}],"takeaway":"1-line practical takeaway"}`',
+    "   Wrap each visual on its own lines using exact `:::visual` and `:::` fences containing valid single-object JSON:",
+    "   :::visual",
+    '   {"type":"architecture_flow","title":"...","nodes":[{"id":"n1","label":"Input","icon":"client"},{"id":"n2","label":"Core Process","icon":"cpu"}],"edges":[{"from":"n1","to":"n2","label":"Trigger"}],"frames":[{"title":"Step 1","caption":"Clear step caption","activeNodes":["n1","n2"],"nodeStates":{"n2":"healthy"},"nodeBadges":{"n2":"Active"},"packets":[{"from":"n1","to":"n2","label":"Flow","color":"mastery"}]}]}',
+    "   :::",
+    "6. `---GK---` SECTION (PREREQUISITE BUILDING BLOCKS):",
+    "   Provide ultra-concise, plain-English prerequisite definitions (1 sentence each, formatted as `- **Term:** Definition`) covering raw background primitives a learner needs *before* reading `---BODY---` (only leave empty if zero prerequisite terms exist).",
+    "7. PRACTICE QUESTIONS (1 to 3 MAX PER MODULE, CALIBRATED TO OUTCOME):",
+    "   Include `---QUESTION_1---` up to `---QUESTION_3---` testing the definitions, mechanics, and applications taught in `---BODY---`, choosing from:",
+    "   - `TYPE: ab_misconception` — Binary Option A vs. Option B testing a common intuitive misconception vs. how the mechanism actually works (`OPTION_A`, `RATIONALE_A`, `OPTION_B`, `RATIONALE_B`, `CORRECT: A|B`).",
+    "   - `TYPE: complex_application` — Open-ended real-world scenario, calculation, synthesis, or debugging question (`PROMPT` + `KEY_CONSIDERATIONS`).",
+    "",
+    "MODULES TO WRITE NOW:",
+    nodeSpecsText,
+    "",
+    "STRICT OUTPUT FORMAT (Use these exact delimiter tags for EVERY module; do NOT wrap the whole reply in JSON):",
+    "",
+    "===NODE: <exact nodeKey>===",
+    "---GK---",
+    STAGE2_GK_PLACEHOLDER,
+    "---BODY---",
+    "(2–3 sentence Curiosity Hook WITHOUT answering it yet, followed by full-depth, well-spaced sections with ### Headings, **bold** key points, bullet/numbered lists, Markdown tables, equations, and :::visual ... ::: blocks, ending with the complete answer to the Curiosity Question)",
+    "---TWIST---",
+    "TYPE: production_pitfall",
+    "TEXT: (2–4 crisp sentences sharing a distinct real-world application, insight, or production pitfall)",
+    "---QUESTION_1---",
+    "TYPE: ab_misconception",
+    "PROMPT: (Clear scenario testing a common misconception vs. reality)",
+    "OPTION_A: (First plausible option)",
+    "RATIONALE_A: (Clear explanation of why Option A is chosen and why it is right or a misconception)",
+    "OPTION_B: (Second plausible option)",
+    "RATIONALE_B: (Clear explanation of why Option B is chosen and why it is right or a misconception)",
+    "CORRECT: B",
+    "---QUESTION_2---",
+    "TYPE: complex_application",
+    "PROMPT: (Open-ended real-world application or synthesis question)",
+    "KEY_CONSIDERATIONS: (2–3 clear bullet points to check after answering)",
+    "===END_NODE===",
+  ]
+    .filter((line) => line !== "")
+    .join("\n");
+}
+</file>
+
+<file path="components/CardDeckReader.tsx" action="patch">
+<<<<<<< SEARCH [lines 125-145]
+  const [dragX, setDragX] = useState(0);
+  const [gateHint, setGateHint] = useState<string | null>(null);
+  const [moduleMastered, setModuleMastered] = useState(
+    () => node.status === "completed" || node.status === "skipped"
+  );
+
+  const contentArticleRef = useRef<HTMLElement | null>(null);
+=======
+  const [dragX, setDragX] = useState(0);
+  const [gateHint, setGateHint] = useState<string | null>(null);
+  const [moduleMastered, setModuleMastered] = useState(
+    () => node.status === "completed" || node.status === "skipped"
+  );
+  const [stampBanner, setStampBanner] = useState<{
+    label: string;
+    sublabel: string;
+  } | null>(null);
+
+  const advancingRef = useRef(false);
+  const contentArticleRef = useRef<HTMLElement | null>(null);
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 440-495]
+  const handleAdvanceForward = useCallback(() => {
+    if (moduleMastered) return;
+
+    if (!stageGate.allowed) {
+      if (stageGate.reason) flashGateHint(stageGate.reason);
+      return;
+    }
+
+    setGateHint(null);
+    setChromeVisible(false);
+    setBranchMenuOpen(false);
+
+    const transition = computeNextStageTransition({
+      currentStage: stage,
+      currentQuestionIndex: questionIndex,
+      totalQuestions: questions.length,
+    });
+
+    if (transition.completesNode) {
+      setModuleMastered(true);
+      void persistNodeStageState({
+        nextStatus: "completed",
+        nextStage: transition.nextStage,
+        nextQuestionIndex: transition.nextQuestionIndex,
+        resetParagraph: true,
+      });
+      return;
+    }
+
+    setStage(transition.nextStage);
+    setQuestionIndex(transition.nextQuestionIndex);
+    setMaxUnlockedStage((prev) =>
+      STAGE_ORDER[transition.nextStage] > STAGE_ORDER[prev]
+        ? transition.nextStage
+        : prev
+    );
+
+    void persistNodeStageState({
+      nextStatus: "in_progress",
+      nextStage: transition.nextStage,
+      nextQuestionIndex: transition.nextQuestionIndex,
+      resetParagraph: transition.nextStage === "questions",
+    });
+  }, [
+    moduleMastered,
+    stageGate,
+    flashGateHint,
+    stage,
+    questionIndex,
+    questions.length,
+    persistNodeStageState,
+  ]);
+=======
+  const handleAdvanceForward = useCallback(() => {
+    if (moduleMastered || advancingRef.current) return;
+
+    if (!stageGate.allowed) {
+      if (stageGate.reason) flashGateHint(stageGate.reason);
+      return;
+    }
+
+    setGateHint(null);
+    setChromeVisible(false);
+    setBranchMenuOpen(false);
+
+    const transition = computeNextStageTransition({
+      currentStage: stage,
+      currentQuestionIndex: questionIndex,
+      totalQuestions: questions.length,
+    });
+
+    const commitTransition = () => {
+      advancingRef.current = false;
+      setStampBanner(null);
+
+      if (transition.completesNode) {
+        setModuleMastered(true);
+        void persistNodeStageState({
+          nextStatus: "completed",
+          nextStage: transition.nextStage,
+          nextQuestionIndex: transition.nextQuestionIndex,
+          resetParagraph: true,
+        });
+        return;
+      }
+
+      setStage(transition.nextStage);
+      setQuestionIndex(transition.nextQuestionIndex);
+      setMaxUnlockedStage((prev) =>
+        STAGE_ORDER[transition.nextStage] > STAGE_ORDER[prev]
+          ? transition.nextStage
+          : prev
+      );
+
+      void persistNodeStageState({
+        nextStatus: "in_progress",
+        nextStage: transition.nextStage,
+        nextQuestionIndex: transition.nextQuestionIndex,
+        resetParagraph: transition.nextStage === "questions",
+      });
+    };
+
+    // Show Feed-style Emerald Check Stamp tick mark when completing Concept in Home
+    if (stage === "content") {
+      advancingRef.current = true;
+      setStampBanner(
+        transition.completesNode
+          ? {
+              label: "Module Mastered",
+              sublabel: `${node.nodeKey} · ${node.microTitle}`,
+            }
+          : {
+              label: "Concept Read",
+              sublabel: `${questions.length} practice card${questions.length > 1 ? "s" : ""} unlocked`,
+            }
+      );
+      setTimeout(commitTransition, 620);
+      return;
+    }
+
+    commitTransition();
+  }, [
+    moduleMastered,
+    stageGate,
+    flashGateHint,
+    stage,
+    questionIndex,
+    questions.length,
+    node.nodeKey,
+    node.microTitle,
+    persistNodeStageState,
+  ]);
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 684-696]
+      <div className="fixed top-0 left-0 right-0 z-50 grid grid-cols-3 gap-1 px-0.5 pointer-events-none">
+        {[seg1, seg2, seg3].map((pct, idx) => (
+          <div
+            key={idx}
+            className="h-[2.5px] w-full overflow-hidden"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+          >
+            <div
+              className="h-full transition-all duration-200"
+              style={{
+                width: `${pct}%`,
+                backgroundColor: moduleMastered
+                  ? "var(--accent-mastery)"
+                  : "var(--accent-curiosity)",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+=======
+      <div className="fixed top-0 left-0 right-0 z-50 grid grid-cols-3 gap-1 px-0.5 pointer-events-none">
+        {[seg1, seg2, seg3].map((pct, idx) => (
+          <div
+            key={idx}
+            className="h-[2.5px] w-full overflow-hidden"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+          >
+            <div
+              className="h-full transition-all duration-200"
+              style={{
+                width: `${pct}%`,
+                backgroundColor:
+                  moduleMastered || Boolean(stampBanner)
+                    ? "var(--accent-mastery)"
+                    : "var(--accent-curiosity)",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 740-776]
+              const active = stage === pill.id && !moduleMastered;
+              const unlocked =
+                STAGE_ORDER[pill.id] <= STAGE_ORDER[maxUnlockedStage] ||
+                moduleMastered;
+
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  disabled={!unlocked}
+                  onClick={() => {
+                    if (!unlocked) return;
+                    setModuleMastered(false);
+                    setStage(pill.id);
+                    setChromeVisible(false);
+                  }}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  style={{
+                    backgroundColor: active
+                      ? "var(--bg-canvas)"
+                      : "transparent",
+                    color: active
+                      ? "var(--accent-curiosity)"
+                      : "var(--text-muted)",
+                  }}
+                >
+                  {pill.label}
+                </button>
+              );
+=======
+              const active = stage === pill.id && !moduleMastered;
+              const unlocked =
+                STAGE_ORDER[pill.id] <= STAGE_ORDER[maxUnlockedStage] ||
+                moduleMastered;
+              const completedPill =
+                moduleMastered ||
+                STAGE_ORDER[pill.id] < STAGE_ORDER[maxUnlockedStage];
+
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  disabled={!unlocked}
+                  onClick={() => {
+                    if (!unlocked) return;
+                    setModuleMastered(false);
+                    setStage(pill.id);
+                    setChromeVisible(false);
+                  }}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap inline-flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  style={{
+                    backgroundColor: active
+                      ? "var(--bg-canvas)"
+                      : "transparent",
+                    color: active
+                      ? "var(--accent-curiosity)"
+                      : completedPill
+                        ? "var(--accent-mastery)"
+                        : "var(--text-muted)",
+                  }}
+                >
+                  {completedPill && (
+                    <CheckCircle2
+                      className="w-3 h-3 shrink-0"
+                      style={{ color: "var(--accent-mastery)" }}
+                    />
+                  )}
+                  {pill.label}
+                </button>
+              );
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH [lines 850-866]
+      {gateHint && (
+        <div
+          className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full border text-xs font-extrabold shadow-lg whitespace-nowrap"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--accent-curiosity)",
+            color: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          {gateHint}
+        </div>
+      )}
+=======
+      {gateHint && (
+        <div
+          className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full border text-xs font-extrabold shadow-lg whitespace-nowrap"
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderColor: "var(--accent-curiosity)",
+            color: "var(--accent-curiosity)",
+            fontFamily: "var(--font-heading), sans-serif",
+          }}
+        >
+          {gateHint}
+        </div>
+      )}
+
+      {stampBanner && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-xs px-4">
+          <EmeraldCheckStamp
+            size="lg"
+            label={stampBanner.label}
+            sublabel={stampBanner.sublabel}
+          />
+        </div>
+      )}
+>>>>>>> REPLACE
+</file>
+
+<command cwd="." reason="Run all unit tests, TypeScript typecheck, and ESLint to confirm 14/14 tests and zero errors">
+npm test && npx tsc --noEmit && npm run lint
+</command>
+
+<patch_complete />

@@ -1,0 +1,49 @@
+{
+  "runId": "2026-12-20_12-29-36",
+  "timestamp": "2026-12-20T06:59:38.848Z",
+  "summary": "Apply the full KaTeX + formatting-gap fix atomically (switching lib/llm-pipeline.ts to action=\"update\" to avoid em-dash character mismatch), then install katex and run tests, TypeScript check, and ESLint.",
+  "entries": [
+    {
+      "path": "components/AppShell.tsx",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/components/AppShell.tsx"
+    },
+    {
+      "path": "lib/clipboard-markdown.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/clipboard-markdown.ts"
+    },
+    {
+      "path": "lib/llm-pipeline.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/llm-pipeline.ts"
+    },
+    {
+      "path": "lib/reader-engine.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/lib/reader-engine.ts"
+    },
+    {
+      "path": "components/TranceReader.tsx",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/components/TranceReader.tsx"
+    },
+    {
+      "path": "app/globals.css",
+      "action": "patch",
+      "existedBefore": true,
+      "backupRelPath": "files/app/globals.css"
+    },
+    {
+      "path": "tests/visual-dsl-and-parser.test.ts",
+      "action": "update",
+      "existedBefore": true,
+      "backupRelPath": "files/tests/visual-dsl-and-parser.test.ts"
+    }
+  ]
+}

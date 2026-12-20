@@ -1,5 +1,6 @@
 "use client";
 
+import "katex/dist/katex.min.css";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { SlidersHorizontal, RefreshCw, Star } from "lucide-react";

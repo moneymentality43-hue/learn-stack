@@ -16,11 +16,13 @@
   "dependencies": {
     "@dagrejs/dagre": "^1.1.4",
     "@prisma/client": "^6.6.0",
+    "@types/katex": "^0.16.8",
     "@xyflow/react": "^12.6.0",
     "bcryptjs": "^2.4.3",
     "dexie": "^4.0.11",
     "dexie-react-hooks": "^1.1.7",
     "jose": "^6.0.10",
+    "katex": "^0.19.1",
     "lucide-react": "^0.511.0",
     "next": "16.5.1",
     "react": "19.3.1",

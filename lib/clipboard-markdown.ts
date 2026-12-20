@@ -1,7 +1,7 @@
 /**
  * Converts rich clipboard HTML (from Gemini Enterprise, ChatGPT, Claude, etc.)
- * into clean Markdown so bolding, headings, nested/spaced lists, code blocks,
- * tables, and LaTeX equations survive pasting into a <textarea>.
+ * into clean Markdown and repairs known LLM/UI copy artifacts (such as Gemini's
+ * "NaN." ordered-list export bug and "Export to Sheets" table chrome).
  */
 
 interface HtmlElementNode {
@@ -43,6 +43,7 @@ const IGNORED_TAGS = new Set([
   "svg",
   "button",
   "mat-icon",
+  "mat-ripple",
 ]);
 
 function decodeHtmlEntities(input: string): string {
@@ -232,6 +233,11 @@ function hasBoldInlineStyle(attrs: Record<string, string>): boolean {
   return /font-weight\s*:\s*(?:bold|bolder|[6-9]00)\b/i.test(style);
 }
 
+function hasItalicInlineStyle(attrs: Record<string, string>): boolean {
+  const style = attrs["style"] ?? "";
+  return /font-style\s*:\s*italic\b/i.test(style);
+}
+
 function wrapInlineMarker(content: string, marker: string): string {
   if (!content.trim()) return content;
   const leadMatch = content.match(/^\s*/);
@@ -269,12 +275,13 @@ function serializeTable(tableEl: HtmlElementNode, ctx: SerializeContext): string
             inTable: true,
           })
             .replace(/\s*\n+\s*/g, " ")
-            .replace(/\|/g, "\\|")
+            .replace(/\|/g, "/")
+            .replace(/\s{2,}/g, " ")
             .trim();
           cells.push(cellText);
         }
       }
-      if (cells.length > 0) {
+      if (cells.length > 0 && cells.some((c) => c.length > 0)) {
         rows.push(cells);
       }
       return;
@@ -311,14 +318,24 @@ function serializeListItem(
   ctx: SerializeContext
 ): string {
   const indent = "  ".repeat(ctx.listDepth);
-  const inlineParts: string[] = [];
+  const paragraphSegments: string[] = [];
+  let inlineBuffer = "";
   const nestedBlocks: string[] = [];
+
+  const flushInlineBuffer = () => {
+    const cleaned = inlineBuffer.replace(/[ \t]+\n/g, "\n").trim();
+    if (cleaned) {
+      paragraphSegments.push(cleaned);
+    }
+    inlineBuffer = "";
+  };
 
   for (const child of li.children) {
     if (
       child.kind === "element" &&
       (child.tag === "ul" || child.tag === "ol")
     ) {
+      flushInlineBuffer();
       const nested = serializeNode(child, {
         ...ctx,
         listDepth: ctx.listDepth + 1,
@@ -327,36 +344,44 @@ function serializeListItem(
         nestedBlocks.push(nested.replace(/^\n+/, ""));
       }
     } else if (child.kind === "element" && child.tag === "p") {
+      flushInlineBuffer();
       const pText = serializeChildren(child.children, ctx).trim();
       if (pText) {
-        inlineParts.push(pText);
+        paragraphSegments.push(pText);
       }
     } else {
       const part = serializeNode(child, ctx);
       if (part) {
-        inlineParts.push(part);
+        inlineBuffer += part;
       }
     }
   }
+  flushInlineBuffer();
 
-  const normalizedParagraphs = inlineParts
-    .join("")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{2,}/g, "\n")
-    .trim();
+  if (paragraphSegments.length === 0 && nestedBlocks.length === 0) return "";
 
-  if (!normalizedParagraphs && nestedBlocks.length === 0) return "";
-
-  const lines = normalizedParagraphs ? normalizedParagraphs.split("\n") : [""];
-  const firstLine = `${indent}${prefix}${lines.at(0)?.trim() ?? ""}`;
   const contIndent = `${indent}${" ".repeat(prefix.length)}`;
-  const restLines = lines
-    .slice(1)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => `${contIndent}${l}`);
+  const allItemLines: string[] = [];
 
-  const combined = [firstLine, ...restLines, ...nestedBlocks].join("\n");
+  paragraphSegments.forEach((seg, segIdx) => {
+    const segLines = seg
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    segLines.forEach((line, lineIdx) => {
+      if (segIdx === 0 && lineIdx === 0) {
+        allItemLines.push(`${indent}${prefix}${line}`);
+      } else {
+        allItemLines.push(`${contIndent}${line}`);
+      }
+    });
+  });
+
+  if (allItemLines.length === 0) {
+    allItemLines.push(`${indent}${prefix}`);
+  }
+
+  const combined = [...allItemLines, ...nestedBlocks].join("\n");
   return `${combined}\n`;
 }
 
@@ -381,6 +406,9 @@ function serializeNode(node: HtmlAstNode, ctx: SerializeContext): string {
     cls.includes("katex-html") ||
     cls.includes("copy-button") ||
     cls.includes("code-header") ||
+    cls.includes("table-footer") ||
+    cls.includes("export-sheets") ||
+    cls.includes("action-bar") ||
     attrs["aria-hidden"] === "true"
   ) {
     const texCheck = findLatexAnnotation(node);
@@ -389,14 +417,14 @@ function serializeNode(node: HtmlAstNode, ctx: SerializeContext): string {
 
   const latexHit = findLatexAnnotation(node);
   if (latexHit) {
-    if (latexHit.display) {
+    if (latexHit.display && !ctx.inTable) {
       return `\n\n$$\n${latexHit.latex}\n$$\n\n`;
     }
     return `$${latexHit.latex}$`;
   }
 
   if (tag === "br") {
-    return "\n";
+    return ctx.inTable ? " " : "\n";
   }
 
   if (tag === "hr") {
@@ -420,7 +448,7 @@ function serializeNode(node: HtmlAstNode, ctx: SerializeContext): string {
     return wrapInlineMarker(inner, "**");
   }
 
-  if (tag === "em" || tag === "i") {
+  if (tag === "em" || tag === "i" || hasItalicInlineStyle(attrs)) {
     const inner = serializeChildren(children, ctx);
     return wrapInlineMarker(inner, "*");
   }
@@ -466,8 +494,10 @@ function serializeNode(node: HtmlAstNode, ctx: SerializeContext): string {
   }
 
   if (tag === "ol") {
-    const startAttr = Number.parseInt(attrs["start"] ?? "1", 10);
-    const startNum = Number.isFinite(startAttr) && startAttr > 0 ? startAttr : 1;
+    const rawStart = (attrs["start"] ?? "").trim();
+    const parsedStart = rawStart ? Number.parseInt(rawStart, 10) : 1;
+    const startNum =
+      Number.isFinite(parsedStart) && parsedStart > 0 ? parsedStart : 1;
     const liNodes = children.filter(
       (c): c is HtmlElementNode => c.kind === "element" && c.tag === "li"
     );
@@ -497,7 +527,7 @@ function serializeNode(node: HtmlAstNode, ctx: SerializeContext): string {
     const inner = serializeChildren(children, ctx);
     if (!inner.trim()) return "";
     if (tag === "p") {
-      return `\n\n${inner.trim()}\n\n`;
+      return ctx.inTable ? `${inner.trim()} ` : `\n\n${inner.trim()}\n\n`;
     }
     const hasBlockKids = children.some(
       (c) =>
@@ -506,10 +536,74 @@ function serializeNode(node: HtmlAstNode, ctx: SerializeContext): string {
           c.tag
         )
     );
+    if (ctx.inTable) {
+      return `${inner.trim()} `;
+    }
     return hasBlockKids ? inner : `\n${inner.trim()}\n`;
   }
 
   return serializeChildren(children, ctx);
+}
+
+/**
+ * Repairs Gemini Enterprise's native "Copy" button bug where `<ol>` items
+ * without a `start` attribute export as `NaN. Step...`, restoring sequential
+ * `1.`, `2.`, `3.` numbering per section.
+ */
+export function repairBrokenOrderedMarkers(markdown: string): string {
+  if (!markdown || !/NaN[.)]\s/.test(markdown)) return markdown;
+
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let counter = 0;
+  let inMathBlock = false;
+  let inCodeFence = false;
+
+  const repaired = lines.map((line) => {
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith("```")) {
+      inCodeFence = !inCodeFence;
+      return line;
+    }
+    if (inCodeFence) return line;
+
+    if (trimmed.startsWith("\$\$")) {
+      if (!(trimmed.length > 4 && trimmed.endsWith("\$\$"))) {
+        inMathBlock = !inMathBlock;
+      }
+      return line;
+    }
+    if (inMathBlock) return line;
+
+    const nanMatch = line.match(/^([ \t]*)NaN([.)]\s+)(.*)$/);
+    if (nanMatch) {
+      counter += 1;
+      const indent = nanMatch.at(1) ?? "";
+      const punct = nanMatch.at(2) ?? ". ";
+      const rest = nanMatch.at(3) ?? "";
+      return `${indent}${counter}${punct}${rest}`;
+    }
+
+    if (
+      /^#{1,6}\s+/.test(trimmed) ||
+      /^===(?:NODE|END_NODE)/i.test(trimmed) ||
+      /^---(?:GK|BODY|TWIST|QUESTION|CHECK)/i.test(trimmed) ||
+      trimmed.startsWith(":::visual")
+    ) {
+      counter = 0;
+    }
+
+    return line;
+  });
+
+  return repaired.join("\n");
+}
+
+export function cleanGeminiUiArtifacts(markdown: string): string {
+  return repairBrokenOrderedMarkers(markdown)
+    .replace(/^[ \t]*Export to Sheets[ \t]*$/gim, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export function htmlToMarkdown(html: string): string {
@@ -523,13 +617,15 @@ export function htmlToMarkdown(html: string): string {
     inTable: false,
   });
 
-  return rawMd
+  const normalized = rawMd
     .replace(/\r\n/g, "\n")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/:::visual\s+\{/gi, ":::visual\n{")
     .replace(/\}\s+:::/g, "}\n:::")
     .trim();
+
+  return cleanGeminiUiArtifacts(normalized);
 }
 
 export function resolvePastedStage2Input(params: {
@@ -538,31 +634,41 @@ export function resolvePastedStage2Input(params: {
 }): { text: string; usedRichHtml: boolean } {
   const { html, plainText } = params;
   const trimmedHtml = html?.trim() ?? "";
-  const trimmedPlain = plainText ?? "";
+  const cleanedPlain = cleanGeminiUiArtifacts(plainText ?? "");
 
   if (!trimmedHtml) {
-    return { text: trimmedPlain, usedRichHtml: false };
+    return {
+      text: cleanedPlain,
+      usedRichHtml: cleanedPlain !== (plainText ?? "").trim(),
+    };
   }
 
-  const plainHasBold = /\*\*[^*\n]+\*\*/.test(trimmedPlain);
-  const plainHasHeadings = /^#{1,6}\s+\S/m.test(trimmedPlain);
-  const plainHasLists = /^\s*(?:[-*]\s+|\d+\.\s+)/m.test(trimmedPlain);
-  if (plainHasBold && (plainHasHeadings || plainHasLists)) {
-    return { text: trimmedPlain, usedRichHtml: false };
+  const plainHasBold = /\*\*[^*\n]+\*\*/.test(cleanedPlain);
+  const plainHasHeadings = /^#{1,6}\s+\S/m.test(cleanedPlain);
+  const plainHasLists = /^\s*(?:[-*]\s+|\d+\.\s+)/m.test(cleanedPlain);
+  const plainHasTable = /^\|.+\|\s*\n\|[-:\s|]+\|/m.test(cleanedPlain);
+  if (
+    plainHasBold &&
+    (plainHasHeadings || plainHasLists || plainHasTable)
+  ) {
+    return {
+      text: cleanedPlain,
+      usedRichHtml: cleanedPlain !== (plainText ?? "").trim(),
+    };
   }
 
   const htmlHasRichTags =
-    /<(?:strong|b|h[1-6]|ul|ol|li|table|pre|code|blockquote|math|annotation)\b/i.test(
+    /<(?:strong|b|em|i|h[1-6]|ul|ol|li|table|pre|code|blockquote|math|annotation)\b/i.test(
       trimmedHtml
     ) || /font-weight\s*:\s*(?:bold|bolder|[6-9]00)/i.test(trimmedHtml);
 
   if (!htmlHasRichTags) {
-    return { text: trimmedPlain, usedRichHtml: false };
+    return { text: cleanedPlain, usedRichHtml: false };
   }
 
   const converted = htmlToMarkdown(trimmedHtml);
   if (!converted) {
-    return { text: trimmedPlain, usedRichHtml: false };
+    return { text: cleanedPlain, usedRichHtml: false };
   }
 
   return { text: converted, usedRichHtml: true };

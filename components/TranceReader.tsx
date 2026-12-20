@@ -1,207 +1,241 @@
 import React from "react";
+import katex from "katex";
 import { parseStoryBlocks } from "@/lib/reader-engine";
 
 export interface InlineToken {
-  kind: "text" | "bold" | "code" | "math";
+  kind: "text" | "bold" | "italic" | "code" | "math" | "display_math";
   value: string;
 }
 
-const LATEX_SYMBOL_MAP: Record<string, string> = {
-  "\\alpha": "α",
-  "\\beta": "β",
-  "\\gamma": "γ",
-  "\\Gamma": "Γ",
-  "\\delta": "δ",
-  "\\Delta": "Δ",
-  "\\epsilon": "ε",
-  "\\varepsilon": "ε",
-  "\\eta": "η",
-  "\\theta": "θ",
-  "\\Theta": "Θ",
-  "\\lambda": "λ",
-  "\\Lambda": "Λ",
-  "\\mu": "μ",
-  "\\pi": "π",
-  "\\Pi": "Π",
-  "\\rho": "ρ",
-  "\\sigma": "σ",
-  "\\Sigma": "Σ",
-  "\\tau": "τ",
-  "\\phi": "φ",
-  "\\Phi": "Φ",
-  "\\omega": "ω",
-  "\\Omega": "Ω",
-  "\\nabla": "∇",
-  "\\partial": "∂",
-  "\\infty": "∞",
-  "\\approx": "≈",
-  "\\neq": "≠",
-  "\\ne": "≠",
-  "\\le": "≤",
-  "\\leq": "≤",
-  "\\ge": "≥",
-  "\\geq": "≥",
-  "\\ll": "≪",
-  "\\gg": "≫",
-  "\\times": "×",
-  "\\cdot": "·",
-  "\\pm": "±",
-  "\\mp": "∓",
-  "\\rightarrow": "→",
-  "\\to": "→",
-  "\\leftarrow": "←",
-  "\\leftrightarrow": "↔",
-  "\\Rightarrow": "⇒",
-  "\\Leftrightarrow": "⇔",
-  "\\sum": "∑",
-  "\\prod": "∏",
-  "\\int": "∫",
-  "\\in": "∈",
-  "\\notin": "∉",
-  "\\subset": "⊂",
-  "\\subseteq": "⊆",
-  "\\lceil": "⌈",
-  "\\rceil": "⌉",
-  "\\lfloor": "⌊",
-  "\\rfloor": "⌋",
-  "\\log": "log",
-  "\\ln": "ln",
-  "\\exp": "exp",
-  "\\max": "max",
-  "\\min": "min",
-  "\\sin": "sin",
-  "\\cos": "cos",
-  "\\softmax": "softmax",
-  "\\quad": "  ",
-  "\\qquad": "    ",
-  "\\,": " ",
-  "\\;": " ",
-};
+const LATEX_SYMBOL_ENTRIES: Array<[string, string]> = [
+  ["\\Leftrightarrow", "⇔"],
+  ["\\leftrightarrow", "↔"],
+  ["\\Rightarrow", "⇒"],
+  ["\\rightarrow", "→"],
+  ["\\leftarrow", "←"],
+  ["\\subseteq", "⊆"],
+  ["\\subset", "⊂"],
+  ["\\varepsilon", "ε"],
+  ["\\epsilon", "ε"],
+  ["\\approx", "≈"],
+  ["\\notin", "∉"],
+  ["\\alpha", "α"],
+  ["\\beta", "β"],
+  ["\\gamma", "γ"],
+  ["\\Gamma", "Γ"],
+  ["\\delta", "δ"],
+  ["\\Delta", "Δ"],
+  ["\\theta", "θ"],
+  ["\\Theta", "Θ"],
+  ["\\lambda", "λ"],
+  ["\\Lambda", "Λ"],
+  ["\\sigma", "σ"],
+  ["\\Sigma", "Σ"],
+  ["\\omega", "ω"],
+  ["\\Omega", "Ω"],
+  ["\\nabla", "∇"],
+  ["\\partial", "∂"],
+  ["\\infty", "∞"],
+  ["\\times", "×"],
+  ["\\cdot", "·"],
+  ["\\ldots", "..."],
+  ["\\cdots", "⋯"],
+  ["\\dots", "..."],
+  ["\\lceil", "⌈"],
+  ["\\rceil", "⌉"],
+  ["\\lfloor", "⌊"],
+  ["\\rfloor", "⌋"],
+  ["\\quad", "  "],
+  ["\\qquad", "    "],
+  ["\\softmax", "softmax"],
+  ["\\leq", "≤"],
+  ["\\geq", "≥"],
+  ["\\neq", "≠"],
+  ["\\eta", "η"],
+  ["\\mu", "μ"],
+  ["\\pi", "π"],
+  ["\\Pi", "Π"],
+  ["\\rho", "ρ"],
+  ["\\tau", "τ"],
+  ["\\phi", "φ"],
+  ["\\Phi", "Φ"],
+  ["\\sum", "∑"],
+  ["\\prod", "∏"],
+  ["\\int", "∫"],
+  ["\\log", "log"],
+  ["\\exp", "exp"],
+  ["\\max", "max"],
+  ["\\min", "min"],
+  ["\\sin", "sin"],
+  ["\\cos", "cos"],
+  ["\\le", "≤"],
+  ["\\ge", "≥"],
+  ["\\ne", "≠"],
+  ["\\ll", "≪"],
+  ["\\gg", "≫"],
+  ["\\pm", "±"],
+  ["\\mp", "∓"],
+  ["\\to", "→"],
+  ["\\in", "∈"],
+  ["\\ln", "ln"],
+];
+
+function readBalancedGroup(
+  str: string,
+  openBraceIdx: number
+): { content: string; endIdx: number } | null {
+  if (str.at(openBraceIdx) !== "{") return null;
+  let depth = 0;
+  for (let i = openBraceIdx; i < str.length; i++) {
+    const ch = str.at(i);
+    if (ch === "\\" && i + 1 < str.length) {
+      i++;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        return { content: str.slice(openBraceIdx + 1, i), endIdx: i + 1 };
+      }
+    }
+  }
+  return null;
+}
+
+function unwrapBalancedCommands(input: string): string {
+  let out = input;
+  const cmdRe =
+    /\\(text|mathrm|mathbf|mathcal|textbf|textit|boldsymbol|operatorname|sqrt|frac)(?![a-zA-Z])\s*\{/;
+
+  for (let guard = 0; guard < 40; guard++) {
+    const match = cmdRe.exec(out);
+    if (!match) break;
+    const cmd = match.at(1) ?? "";
+    const firstBrace = match.index + match[0].length - 1;
+    const arg1 = readBalancedGroup(out, firstBrace);
+    if (!arg1) break;
+
+    if (cmd === "frac") {
+      let nextIdx = arg1.endIdx;
+      while (nextIdx < out.length && /\s/.test(out.at(nextIdx) ?? "")) {
+        nextIdx++;
+      }
+      const arg2 = readBalancedGroup(out, nextIdx);
+      if (!arg2) break;
+      out =
+        out.slice(0, match.index) +
+        `(${arg1.content})/(${arg2.content})` +
+        out.slice(arg2.endIdx);
+    } else if (cmd === "sqrt") {
+      out =
+        out.slice(0, match.index) +
+        `√(${arg1.content})` +
+        out.slice(arg1.endIdx);
+    } else {
+      out =
+        out.slice(0, match.index) + arg1.content + out.slice(arg1.endIdx);
+    }
+  }
+
+  return out;
+}
 
 /**
- * Converts clean LaTeX math/chemical expressions (e.g. `\text{CO}_2`, `O(N \log N)`, `Q K^T / \sqrt{d_k}`)
- * into crisp readable Unicode + React `<sub>`/`<sup>` elements with zero external dependencies.
+ * Clean human-readable fallback serializer for LaTeX expressions (and unit tests).
+ * Uses balanced-brace unwrapping and whole-command boundaries so `\left(` never collides with `\le`.
  */
 export function humanizeLatexString(rawLatex: string): string {
   let out = rawLatex.trim();
-  for (let pass = 0; pass < 3; pass++) {
-    out = out.replace(
-      /\\(?:text|mathrm|mathbf|mathcal|textbf|textit|operatorname)\{([^{}]*)\}/g,
-      "$1"
-    );
-    out = out.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, "($1)/($2)");
-    out = out.replace(/\\sqrt\{([^{}]*)\}/g, "√($1)");
-  }
-  for (const [cmd, sym] of Object.entries(LATEX_SYMBOL_MAP)) {
-    out = out.split(cmd).join(sym);
-  }
-  out = out.replace(/\\([{}%_&#])/g, "$1");
-  return out.replace(/\\([a-zA-Z]+)/g, "$1");
-}
 
-function renderSubSupSegments(cleaned: string): React.ReactNode {
-  const spaced = cleaned.replace(/\s*(=|≈|≠|≤|≥|→|⇒)\s*/g, " $1 ");
-  const parts = spaced.split(
-    /(_{[^}]+}|_[a-zA-Z0-9]|\^{[^}]+}|\^[a-zA-Z0-9+-])/g
+  out = out.replace(
+    /\\(?:left|right|[bB]igg?)\s*([()[\]|.]|\\[{}])/g,
+    (_, d: string) => (d.startsWith("\\") ? d.slice(1) : d === "." ? "" : d)
   );
-  return parts.map((seg, i) => {
-    if (!seg) return null;
-    if (seg.startsWith("_")) {
-      const sub = seg.startsWith("_{") ? seg.slice(2, -1) : seg.slice(1);
-      return (
-        <sub key={i} className="text-[0.75em]">
-          {humanizeLatexString(sub)}
-        </sub>
-      );
-    }
-    if (seg.startsWith("^")) {
-      const sup = seg.startsWith("^{") ? seg.slice(2, -1) : seg.slice(1);
-      return (
-        <sup key={i} className="text-[0.75em]">
-          {humanizeLatexString(sup)}
-        </sup>
-      );
-    }
-    return <React.Fragment key={i}>{seg}</React.Fragment>;
-  });
-}
+  out = out.replace(/\\(?:left|right|[bB]igg?)(?![a-zA-Z])/g, "");
 
-function renderMathNodes(
-  rawLatex: string,
-  displayMode = false
-): React.ReactNode {
-  if (displayMode) {
-    const fracRegex = /\\frac\{([^{}]+)\}\{([^{}]+)\}/g;
-    if (fracRegex.test(rawLatex)) {
-      const nodes: React.ReactNode[] = [];
-      let cursor = 0;
-      fracRegex.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      let keyIdx = 0;
-      while ((match = fracRegex.exec(rawLatex)) !== null) {
-        const before = rawLatex.slice(cursor, match.index);
-        if (before) {
-          nodes.push(
-            <React.Fragment key={`m-${keyIdx++}`}>
-              {renderSubSupSegments(humanizeLatexString(before))}
-            </React.Fragment>
-          );
-        }
-        const num = match.at(1) ?? "";
-        const den = match.at(2) ?? "";
-        nodes.push(
-          <span
-            key={`f-${keyIdx++}`}
-            className="inline-flex flex-col items-center align-middle mx-1.5 leading-tight"
-          >
-            <span
-              className="px-1.5 pb-0.5 border-b text-[0.92em]"
-              style={{ borderColor: "var(--text-muted)" }}
-            >
-              {renderSubSupSegments(humanizeLatexString(num))}
-            </span>
-            <span className="px-1.5 pt-0.5 text-[0.92em]">
-              {renderSubSupSegments(humanizeLatexString(den))}
-            </span>
-          </span>
-        );
-        cursor = match.index + match[0].length;
-      }
-      const tail = rawLatex.slice(cursor);
-      if (tail) {
-        nodes.push(
-          <React.Fragment key={`m-${keyIdx++}`}>
-            {renderSubSupSegments(humanizeLatexString(tail))}
-          </React.Fragment>
-        );
-      }
-      return nodes;
-    }
+  out = unwrapBalancedCommands(out);
+
+  for (const [cmd, sym] of LATEX_SYMBOL_ENTRIES) {
+    const escapedCmd = cmd.replace(/\\/g, "\\\\");
+    const cmdRe = new RegExp(`${escapedCmd}(?![a-zA-Z])`, "g");
+    out = out.replace(cmdRe, sym);
   }
 
-  return renderSubSupSegments(humanizeLatexString(rawLatex));
+  out = out.replace(/\\[,;!: ]/g, " ");
+  out = out.replace(/\\([{}%_&#])/g, "$1");
+  out = out.replace(/\\([a-zA-Z]+)/g, "$1");
+  return out.replace(/ {2,}/g, " ").trim();
+}
+
+function renderKatexMath(
+  rawLatex: string,
+  displayMode: boolean
+): React.ReactNode {
+  const cleanedLatex = rawLatex.trim();
+  if (!cleanedLatex) return null;
+
+  try {
+    const html = katex.renderToString(cleanedLatex, {
+      displayMode,
+      throwOnError: false,
+      strict: "ignore",
+      output: "htmlAndMathml",
+    });
+
+    if (displayMode) {
+      return (
+        <span
+          data-no-card-swipe="true"
+          className="my-3.5 px-4 py-3.5 rounded-2xl border block text-center overflow-x-auto"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-subtle)",
+          }}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      );
+    }
+
+    return (
+      <span
+        className="inline-block align-baseline mx-0.5"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  } catch {
+    return <span>{humanizeLatexString(cleanedLatex)}</span>;
+  }
 }
 
 export function tokenizeInlineFormatting(text: string): InlineToken[] {
-  const parts = text.split(
-    /(\*\*[^*]+\*\*|`[^`]+`|\$\$[^$]+\$\$|\$[^$\n]+\$)/g
+  const normalized = text.replace(/\\\*([^\s*][^*\n]*?)\\\*/g, "*$1*");
+  const parts = normalized.split(
+    /(\$\$[\s\S]+?\$\$|`[^`]+`|\*\*(?:[^*]|\*(?!\*))+\*\*|\$[^$\n]+\$|\*(?!\s)[^*\n]+?(?<!\s)\*)/g
   );
   const tokens: InlineToken[] = [];
 
   for (const part of parts) {
     if (!part) continue;
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      tokens.push({ kind: "bold", value: part.slice(2, -2) });
+    if (part.startsWith("$$") && part.endsWith("$$") && part.length > 4) {
+      tokens.push({ kind: "display_math", value: part.slice(2, -2) });
     } else if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
       tokens.push({ kind: "code", value: part.slice(1, -1) });
     } else if (
-      part.startsWith("$$") &&
-      part.endsWith("$$") &&
+      part.startsWith("**") &&
+      part.endsWith("**") &&
       part.length > 4
     ) {
-      tokens.push({ kind: "math", value: part.slice(2, -2) });
+      tokens.push({ kind: "bold", value: part.slice(2, -2) });
     } else if (part.startsWith("$") && part.endsWith("$") && part.length > 2) {
       tokens.push({ kind: "math", value: part.slice(1, -1) });
+    } else if (
+      part.startsWith("*") &&
+      part.endsWith("*") &&
+      !part.startsWith("**") &&
+      part.length >= 3
+    ) {
+      tokens.push({ kind: "italic", value: part.slice(1, -1) });
     } else {
       tokens.push({ kind: "text", value: part });
     }
@@ -210,27 +244,58 @@ export function tokenizeInlineFormatting(text: string): InlineToken[] {
   return tokens;
 }
 
-export function renderInlineBold(text: string): React.ReactNode {
+export function renderInlineBold(
+  text: string,
+  options?: { inTableCell?: boolean; insideBold?: boolean }
+): React.ReactNode {
+  const inTable = Boolean(options?.inTableCell);
   return tokenizeInlineFormatting(text).map((tok, idx) => {
+    if (tok.kind === "display_math") {
+      return (
+        <React.Fragment key={idx}>
+          {renderKatexMath(tok.value, !inTable)}
+        </React.Fragment>
+      );
+    }
     if (tok.kind === "bold") {
       return (
         <strong
           key={idx}
           className="font-bold"
-          style={{ color: "var(--heading-orange)" }}
+          style={
+            inTable
+              ? { color: "var(--text-body)" }
+              : { color: "var(--heading-orange)" }
+          }
         >
-          {tok.value}
+          {renderInlineBold(tok.value, { ...options, insideBold: true })}
         </strong>
+      );
+    }
+    if (tok.kind === "italic") {
+      return (
+        <em
+          key={idx}
+          className="italic"
+          style={
+            options?.insideBold
+              ? undefined
+              : { color: inTable ? "var(--text-muted)" : "var(--text-body)" }
+          }
+        >
+          {renderInlineBold(tok.value, options)}
+        </em>
       );
     }
     if (tok.kind === "code") {
       return (
         <code
           key={idx}
-          className="px-1.5 py-0.5 rounded-md border text-[0.86em] font-mono"
+          className="px-1.5 py-0.5 rounded-md border text-[0.86em] font-mono whitespace-nowrap"
           style={{
-            backgroundColor: "var(--bg-canvas)",
+            backgroundColor: "var(--bg-card)",
             borderColor: "var(--border-subtle)",
+            color: "var(--text-body)",
           }}
         >
           {tok.value}
@@ -241,9 +306,11 @@ export function renderInlineBold(text: string): React.ReactNode {
       return (
         <span
           key={idx}
-          className="px-1 py-0.5 rounded font-serif italic tracking-wide text-[1.03em]"
+          style={
+            options?.insideBold ? { color: "var(--text-body)" } : undefined
+          }
         >
-          {renderMathNodes(tok.value, false)}
+          {renderKatexMath(tok.value, false)}
         </span>
       );
     }
@@ -254,7 +321,7 @@ export function renderInlineBold(text: string): React.ReactNode {
 function parseMarkdownTable(
   lines: string[]
 ): { headers: string[]; rows: string[][] } | null {
-  if (lines.length < 3) return null;
+  if (lines.length < 2) return null;
   const splitRow = (row: string) =>
     row
       .replace(/^\|/, "")
@@ -262,46 +329,97 @@ function parseMarkdownTable(
       .split("|")
       .map((cell) => cell.trim());
 
-  const [headerLine, separatorLine, ...bodyLines] = lines;
-  if (!headerLine || !separatorLine) return null;
-  const sepCells = splitRow(separatorLine);
-  if (
-    sepCells.length === 0 ||
-    !sepCells.every((c) => /^:?-{2,}:?$/.test(c))
-  ) {
-    return null;
+  const firstLine = lines.at(0);
+  const secondLine = lines.at(1);
+  if (!firstLine || !secondLine) return null;
+
+  const secondCells = splitRow(secondLine);
+  const hasSeparatorRow =
+    secondCells.length > 0 &&
+    secondCells.every((c) => /^:?-{2,}:?$/.test(c));
+
+  if (hasSeparatorRow) {
+    const headers = splitRow(firstLine);
+    const rows = lines
+      .slice(2)
+      .map(splitRow)
+      .filter((r) => r.length > 0);
+    if (headers.length === 0 || rows.length === 0) return null;
+    return { headers, rows };
   }
 
-  const headers = splitRow(headerLine);
-  const rows = bodyLines.map(splitRow).filter((r) => r.length > 0);
-  if (headers.length === 0 || rows.length === 0) return null;
-  return { headers, rows };
+  return null;
 }
 
 interface ParsedListItem {
   kind: "bullet" | "ordered";
-  textLines: string[];
+  orderNumber?: number;
+  paragraphs: string[];
   children: ParsedListItem[];
+}
+
+function appendLineToListParagraphs(paragraphs: string[], line: string) {
+  if (!line) {
+    if (paragraphs.length > 0 && paragraphs.at(paragraphs.length - 1) !== "") {
+      paragraphs.push("");
+    }
+    return;
+  }
+
+  if (paragraphs.length === 0 || paragraphs.at(paragraphs.length - 1) === "") {
+    if (paragraphs.at(paragraphs.length - 1) === "") {
+      paragraphs[paragraphs.length - 1] = line;
+    } else {
+      paragraphs.push(line);
+    }
+    return;
+  }
+
+  const last = paragraphs.at(paragraphs.length - 1) ?? "";
+  const openCount = (last.match(/\$\$/g) ?? []).length;
+  if (openCount % 2 === 1) {
+    paragraphs[paragraphs.length - 1] = `${last}\n${line}`;
+    return;
+  }
+  if (line.startsWith("$$")) {
+    paragraphs.push(line);
+    return;
+  }
+  if (last.endsWith("$$")) {
+    paragraphs.push(line);
+    return;
+  }
+  paragraphs[paragraphs.length - 1] = `${last} ${line}`;
 }
 
 function parseNestedList(rawLines: string[]): ParsedListItem[] | null {
   const bulletRe = /^(?:[-*•◦▪])\s+(.*)$/;
-  const orderedRe = /^\d+[.)]\s+(.*)$/;
+  const orderedRe = /^(\d+)[.)]\s+(.*)$/;
 
-  const nonEmpty = rawLines.filter((l) => l.trim().length > 0);
-  if (nonEmpty.length === 0) return null;
+  const hasContent = rawLines.some((l) => l.trim().length > 0);
+  if (!hasContent) return null;
 
-  const firstTrimmed = nonEmpty.at(0)?.trim() ?? "";
-  if (!bulletRe.test(firstTrimmed) && !orderedRe.test(firstTrimmed)) {
+  const firstNonEmpty = rawLines.find((l) => l.trim().length > 0)?.trim() ?? "";
+  if (!bulletRe.test(firstNonEmpty) && !orderedRe.test(firstNonEmpty)) {
     return null;
   }
 
   const rootItems: ParsedListItem[] = [];
 
-  for (const rawLine of nonEmpty) {
+  for (const rawLine of rawLines) {
     const indentMatch = rawLine.match(/^[ \t]*/);
     const indent = (indentMatch?.at(0) ?? "").replace(/\t/g, "  ").length;
     const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      if (rootItems.length > 0) {
+        const lastRoot = rootItems.at(rootItems.length - 1)!;
+        if (lastRoot.children.length === 0) {
+          appendLineToListParagraphs(lastRoot.paragraphs, "");
+        }
+      }
+      continue;
+    }
 
     const bMatch = trimmed.match(bulletRe);
     const oMatch = trimmed.match(orderedRe);
@@ -309,27 +427,41 @@ function parseNestedList(rawLines: string[]): ParsedListItem[] | null {
     if (indent >= 2 && rootItems.length > 0) {
       const parent = rootItems.at(rootItems.length - 1)!;
       if (bMatch || oMatch) {
+        const parsedOrder = oMatch
+          ? Number.parseInt(oMatch.at(1) ?? "1", 10)
+          : undefined;
         parent.children.push({
           kind: bMatch ? "bullet" : "ordered",
-          textLines: [(bMatch?.at(1) ?? oMatch?.at(1) ?? "").trim()],
+          orderNumber: Number.isFinite(parsedOrder) ? parsedOrder : undefined,
+          paragraphs: [(bMatch?.at(1) ?? oMatch?.at(2) ?? "").trim()],
           children: [],
         });
       } else if (parent.children.length > 0) {
-        parent.children.at(parent.children.length - 1)!.textLines.push(trimmed);
+        appendLineToListParagraphs(
+          parent.children.at(parent.children.length - 1)!.paragraphs,
+          trimmed
+        );
       } else {
-        parent.textLines.push(trimmed);
+        appendLineToListParagraphs(parent.paragraphs, trimmed);
       }
       continue;
     }
 
     if (bMatch || oMatch) {
+      const parsedOrder = oMatch
+        ? Number.parseInt(oMatch.at(1) ?? "1", 10)
+        : undefined;
       rootItems.push({
         kind: bMatch ? "bullet" : "ordered",
-        textLines: [(bMatch?.at(1) ?? oMatch?.at(1) ?? "").trim()],
+        orderNumber: Number.isFinite(parsedOrder) ? parsedOrder : undefined,
+        paragraphs: [(bMatch?.at(1) ?? oMatch?.at(2) ?? "").trim()],
         children: [],
       });
     } else if (rootItems.length > 0) {
-      rootItems.at(rootItems.length - 1)!.textLines.push(trimmed);
+      appendLineToListParagraphs(
+        rootItems.at(rootItems.length - 1)!.paragraphs,
+        trimmed
+      );
     } else {
       return null;
     }
@@ -349,20 +481,32 @@ function renderListTree(
 
   const listClass = isOrdered
     ? depth === 0
-      ? "my-4 space-y-3 pl-6 list-decimal marker:font-extrabold marker:text-[var(--heading-orange)]"
-      : "mt-2 space-y-2 pl-5 list-decimal marker:font-bold marker:text-[var(--text-muted)] text-[0.96em]"
+      ? "my-4 space-y-3.5 pl-6 list-decimal marker:font-extrabold marker:text-[var(--heading-orange)]"
+      : "mt-2.5 space-y-2 pl-5 list-decimal marker:font-bold marker:text-[var(--text-muted)] text-[0.96em]"
     : depth === 0
-      ? "my-4 space-y-2.5 pl-5 list-disc marker:text-[var(--heading-orange)]"
-      : "mt-2 space-y-1.5 pl-5 list-[circle] marker:text-[var(--text-muted)] text-[0.96em]";
+      ? "my-4 space-y-3 pl-5 list-disc marker:text-[var(--heading-orange)]"
+      : "mt-2.5 space-y-1.5 pl-5 list-[circle] marker:text-[var(--text-muted)] text-[0.96em]";
 
   return (
     <ListTag {...(depth === 0 ? dataAttr : {})} className={listClass}>
-      {items.map((item, idx) => (
-        <li key={idx} className="leading-[1.7] pl-1">
-          <div>{renderInlineBold(item.textLines.join(" "))}</div>
-          {item.children.length > 0 && renderListTree(item.children, depth + 1)}
-        </li>
-      ))}
+      {items.map((item, idx) => {
+        const cleanParas = item.paragraphs.filter((p) => p.trim().length > 0);
+        return (
+          <li
+            key={idx}
+            value={isOrdered ? item.orderNumber : undefined}
+            className="leading-[1.72] pl-1"
+          >
+            <div className="space-y-2">
+              {cleanParas.map((para, pIdx) => (
+                <div key={pIdx}>{renderInlineBold(para)}</div>
+              ))}
+            </div>
+            {item.children.length > 0 &&
+              renderListTree(item.children, depth + 1)}
+          </li>
+        );
+      })}
     </ListTag>
   );
 }
@@ -439,19 +583,7 @@ export function StoryParagraphBlock({
     trimmedWhole.length > 4
   ) {
     const mathBody = trimmedWhole.slice(2, -2).trim();
-    return (
-      <div
-        {...dataAttr}
-        data-no-card-swipe="true"
-        className="my-5 px-5 py-4 rounded-2xl border text-center font-serif italic text-[1.08em] leading-relaxed overflow-x-auto"
-        style={{
-          backgroundColor: "var(--bg-canvas)",
-          borderColor: "var(--border-subtle)",
-        }}
-      >
-        {renderMathNodes(mathBody, true)}
-      </div>
-    );
+    return <div {...dataAttr}>{renderKatexMath(mathBody, true)}</div>;
   }
 
   const nonEmptyTrimmed = rawLines.map((l) => l.trim()).filter(Boolean);
@@ -466,13 +598,13 @@ export function StoryParagraphBlock({
         <div
           {...dataAttr}
           data-no-card-swipe="true"
-          className="my-5 overflow-x-auto rounded-2xl border"
+          className="my-6 overflow-x-auto rounded-2xl border"
           style={{
             borderColor: "var(--border-subtle)",
             backgroundColor: "var(--bg-canvas)",
           }}
         >
-          <table className="w-full text-left text-sm border-collapse">
+          <table className="w-full min-w-[540px] text-left text-[0.92em] border-collapse">
             <thead>
               <tr
                 className="border-b"
@@ -481,7 +613,7 @@ export function StoryParagraphBlock({
                 {parsed.headers.map((h, i) => (
                   <th
                     key={i}
-                    className="px-3.5 py-2.5 font-extrabold text-xs uppercase tracking-wider"
+                    className="px-4 py-3 font-extrabold text-xs uppercase tracking-wider align-bottom"
                     style={{
                       color: "var(--heading-orange)",
                       fontFamily: "var(--font-heading), sans-serif",
@@ -499,14 +631,26 @@ export function StoryParagraphBlock({
                   className="border-b last:border-b-0"
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
-                  {parsed.headers.map((_, cIdx) => (
-                    <td
-                      key={cIdx}
-                      className="px-3.5 py-2.5 align-top leading-relaxed"
-                    >
-                      {renderInlineBold(row.at(cIdx) ?? "")}
-                    </td>
-                  ))}
+                  {parsed.headers.map((_, cIdx) => {
+                    const isFirstCol = cIdx === 0;
+                    const isLastCol = cIdx === parsed.headers.length - 1;
+                    return (
+                      <td
+                        key={cIdx}
+                        className={`px-4 py-3.5 align-top leading-[1.6] ${
+                          isFirstCol
+                            ? "font-semibold whitespace-nowrap"
+                            : isLastCol && parsed.headers.length >= 4
+                              ? "min-w-[220px]"
+                              : ""
+                        }`}
+                      >
+                        {renderInlineBold(row.at(cIdx) ?? "", {
+                          inTableCell: true,
+                        })}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>
