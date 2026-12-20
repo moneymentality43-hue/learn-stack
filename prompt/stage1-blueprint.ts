@@ -37,6 +37,8 @@ export function buildStage1BlueprintPrompt(params: {
     "3. STRICT PREREQUISITE DAG: `prerequisites` must list exact earlier `nodeKey` IDs that are true dependencies (`[]` for root nodes). No circular loops.",
     '4. REAL-WORLD CURIOSITY (`intrigueQuestion`): Spark curiosity with a sharp "why/how" question about a real-world application, trade-off, or counterintuitive failure mode (no fictional stories).',
     "5. CLEAN NOTATION: Include math/chemical/code notation ONLY when genuinely standard for the calibrated depth, formatted cleanly in LaTeX.",
+    "6. You can write as many nodes as needed to ensure the outcome is achievable after completing the syllabus.",
+    "7. Before generation ask user any doubts for full clarity on depth and concepts to cover and verify that what you are going to generate is what the user want even for minute doubt ask user as the result should match with what the user has in mind.",
     "",
     "Output ONLY raw valid JSON matching this schema:",
     "{",
